@@ -165,8 +165,8 @@ mv "$STAGE/unpack" "$INSTALL_DIR"
 #   • play_history.jsonl     — the "did each prayer fire?" audit trail
 #   • ui_state.json(.lock)   — per-speaker enable flags + volumes
 #   • known_speakers.json    — discovered cast hosts (saves a re-discovery)
-#   • video_devices.json     — v1.16.12: TVs never to cast to (keeps cached TV IPs blocked)
-for f in play_history.jsonl ui_state.json ui_state.json.lock known_speakers.json video_devices.json; do
+#   • video_devices_v2.json  — v1.16.13: TVs never to cast to (keeps cached TV rows blocked)
+for f in play_history.jsonl ui_state.json ui_state.json.lock known_speakers.json video_devices_v2.json; do
   [ -f "$PREV_DIR/$f" ] && cp -a "$PREV_DIR/$f" "$INSTALL_DIR/$f"
 done
 

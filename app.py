@@ -1917,7 +1917,7 @@ def _avahi_browse_cast_devices(timeout_s: float = 4.0):
 #   • pychromecast's own model table (cast_type == "cast").
 #   • name / model words (TV, QLED, OLED, Bravia, ...) for TVs whose mDNS record
 #     we didn't see this cycle.
-# Every screen's IP goes into video_devices.json so the cached-IP fallback
+# Every screen's IP goes into video_devices_v2.json so the cached-IP fallback
 # (known_speakers.json) can never re-probe it, which is how the '65\' row kept
 # coming back. Opt out per unit with speakers.allow_video_devices: true.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1925,7 +1925,10 @@ import re as _re_video
 _VIDEO_NAME_RE = _re_video.compile(
     r"\b(tv|televisions?|qled|oled|neo\s*qled|bravia|the frame|shield|chromecast|"
     r"google tv|android tv|fire tv|smart tv|projector)\b", _re_video.IGNORECASE)
-_VIDEO_DEVICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices.json")
+# v1.16.13: "_v2" — v1.16.12's video_devices.json could hold a speaker GROUP's
+# name (IP-keyed blocking); it is discarded on first load, never trusted.
+_VIDEO_DEVICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices_v2.json")
+_VIDEO_DEVICES_FILE_V1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices.json")
 _video_logged = set()   # log each excluded screen once per process, not every cycle
 
 
@@ -1969,7 +1972,23 @@ def _mdns_capabilities(info, zc):
     return None
 
 
+def _is_truncated_dup_of(cached_name: str, video_name: str) -> bool:
+    """B-Belgium-34 residue: a manual row whose name is a mangled prefix of the
+    real friendly name ('65\\' for '65" Neo QLED'). Only such rows are dropped by
+    IP — a Cast GROUP shares its leader speaker's IP, so IP alone must never
+    condemn an entry (v1.16.13: v1.16.12 did, and silenced a whole-house group)."""
+    a = _re_video.sub(r'[^0-9a-z]', '', (cached_name or '').lower())
+    b = _re_video.sub(r'[^0-9a-z]', '', (video_name or '').lower())
+    return bool(a) and a != b and b.startswith(a)
+
+
 def _load_video_devices() -> dict:
+    try:
+        if os.path.exists(_VIDEO_DEVICES_FILE_V1):
+            os.remove(_VIDEO_DEVICES_FILE_V1)
+            log.info("Discarded v1.16.12 video_devices.json (could block speaker groups)")
+    except Exception as e:
+        log.debug(f"Could not remove old video_devices.json: {e}")
     try:
         if os.path.exists(_VIDEO_DEVICES_FILE):
             with open(_VIDEO_DEVICES_FILE) as f:
@@ -1992,7 +2011,7 @@ def _save_video_devices(d: dict) -> None:
 
 def _note_video_device(name, host, why, video_map: dict) -> None:
     if host:
-        video_map[host] = name
+        video_map.setdefault(host, name)
     if name not in _video_logged:
         _video_logged.add(name)
         log.info(f"📺 Not using '{name}' ({host or 'no ip'}): it is a TV/screen ({why}). "
@@ -2239,7 +2258,12 @@ def discover_casts():
         # v1.16.12: screens are filtered before any cast object is built.
         block_video = not _video_devices_allowed()
         video_map = _load_video_devices() if block_video else {}
+        # Names a hard signal has confirmed are speakers/groups — the name-word
+        # fallback ("TV room speaker") must never override that, even on a cycle
+        # where mDNS misses them. Persisted under "__ok__" in the same file.
+        confirmed_ok = set(video_map.pop("__ok__", []) or [])
         _video_before = dict(video_map)
+        _ok_before = set(confirmed_ok)
 
         for uuid, info in browser.devices.items():
             if shutdown_event.is_set():
@@ -2258,6 +2282,8 @@ def discover_casts():
                 if _looks_like_video_device(name, info.model_name, info.cast_type, _ca, info.port):
                     _note_video_device(name, info.host, f"model={info.model_name!r} ca={_ca}", video_map)
                     continue
+                if _ca is not None or info.cast_type in ("audio", "group"):
+                    confirmed_ok.add(name)   # a hard signal says: speaker/group, not a screen
 
             try:
                 cast = pychromecast.get_chromecast_from_cast_info(info, browser.zc)
@@ -2281,10 +2307,12 @@ def discover_casts():
             avahi_seen = _avahi_browse_cast_devices()
             for entry in avahi_seen:
                 aname, aip = entry["name"], entry["ip"]
-                if block_video and (aip in video_map or _looks_like_video_device(
-                        aname, None, None, entry.get("ca"), entry.get("port"))):
+                if block_video and _looks_like_video_device(
+                        aname, None, None, entry.get("ca"), entry.get("port")):
                     _note_video_device(aname, aip, f"avahi ca={entry.get('ca')}", video_map)
                     continue
+                if block_video and entry.get("ca") is not None:
+                    confirmed_ok.add(aname)
                 if aname not in new_known_map:
                     log.info(f"📡 avahi-browse found Cast device not in known_speakers: '{aname}' @ {aip} — adding")
                     # Add ONLY to new_known_map (the working copy that will be
@@ -2306,12 +2334,16 @@ def discover_casts():
         # known_speakers.json after the next discovery but wouldn't actually be
         # connected to during THIS discovery cycle.
         if block_video:
+            _video_names = set(video_map.values()) - confirmed_ok
             for _vn, _vh in list(new_known_map.items()):
-                if _vh in video_map or _looks_like_video_device(_vn):
+                if _vn in confirmed_ok:
+                    continue
+                if (_vn in _video_names or _looks_like_video_device(_vn)
+                        or (_vh in video_map and _is_truncated_dup_of(_vn, video_map[_vh]))):
                     _note_video_device(_vn, _vh, "cached entry at a TV's address", video_map)
                     new_known_map.pop(_vn, None)
-            if video_map != _video_before:
-                _save_video_devices(video_map)
+            if video_map != _video_before or confirmed_ok != _ok_before:
+                _save_video_devices({**video_map, "__ok__": sorted(confirmed_ok)})
 
         from pychromecast.discovery import HostServiceInfo
         for name, host in new_known_map.items():
@@ -2438,12 +2470,6 @@ def discover_casts():
             import re as _re_b46
             _IP_RE = _re_b46.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
             _names = {c.name for c in found_general}
-            if block_video:
-                for _vname in set(video_map.values()) - _names:
-                    for _bucket in (UI["enabled"]["speakers"], UI["volumes"]):
-                        if _vname in _bucket:
-                            del _bucket[_vname]
-                            log.info(f"Removed TV '{_vname}' from speaker settings (v1.16.12)")
             for _k in list(UI["enabled"]["speakers"].keys()):
                 if _IP_RE.match(_k) and _k not in _names:
                     del UI["enabled"]["speakers"][_k]
@@ -6830,6 +6856,7 @@ def api_add_speaker_by_ip():
         # v1.16.12: TVs are never CastAdhan targets, even when added by hand.
         if not _video_devices_allowed():
             _vmap = _load_video_devices()
+            _vmap.pop("__ok__", None)
             _model = None
             _ctype = None
             try:
@@ -6845,7 +6872,8 @@ def api_add_speaker_by_ip():
             if ip in _vmap or _looks_like_video_device(friendly, _model, _ctype) \
                     or (_ctype is None and _looks_like_video_device(handshake_name)):
                 _vmap.setdefault(ip, friendly)
-                _save_video_devices(_vmap)
+                _ok = (_load_video_devices().get("__ok__") or [])
+                _save_video_devices({**_vmap, "__ok__": _ok})
                 try:
                     _disconnect_cast_bounded(cast, timeout_seconds=3.0)
                 except Exception:

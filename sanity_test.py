@@ -1355,6 +1355,19 @@ def L17_tv_and_retry():
         ]
         bad = [(kw, want) for kw, want in cases if f(**kw) != want]
         t("HIGH", cat, "tv-detection-logic", not bad, f"mismatches: {bad or 'none'}")
+        # v1.16.13 regression guard: a group shares its leader's IP, so only a
+        # mangled-prefix duplicate row may be dropped by IP — never a group.
+        dn = next(n for n in tree.body
+                  if isinstance(n, ast.FunctionDef) and n.name == "_is_truncated_dup_of")
+        exec(compile(ast.Module([dn], []), "app.py", "exec"), ns)
+        d = ns["_is_truncated_dup_of"]
+        dcases = [(("65\\", '65" Neo QLED'), True), (("whole house", "Kitchen"), False),
+                  (('65" Neo QLED', '65" Neo QLED'), False), (("", "TV"), False)]
+        dbad = [(a, w) for a, w in dcases if d(*a) != w]
+        t("CRITICAL", cat, "group-never-blocked-by-shared-ip", not dbad and
+          "if _vh in video_map or _looks_like_video_device(_vn)" not in app,
+          f"dup-row mismatches: {dbad or 'none'} (a speaker group must never be dropped "
+          f"just for sharing an IP with a screen)")
     except Exception as e:
         err("HIGH", cat, "tv-detection-logic", e)
 
