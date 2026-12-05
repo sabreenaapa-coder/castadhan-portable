@@ -5839,6 +5839,24 @@ _last_stop_ts = 0.0          # v1.16.12: set by stop_all_audio()
 _ADHAN_RETRY_WAIT_S = 12     # how long after the retry to check again
 
 
+def _quiet_summary() -> dict:
+    """v1.16.14: what quiet hours do on this unit, for the console header."""
+    try:
+        vp = volume_policy._merge(CFG.get("volume_policy"))
+        qh = vp["quiet_hours"]
+        return {
+            "considerate": bool(vp.get("enabled", True)),
+            "start": str(qh.get("start", "22:00")),
+            "end": str(qh.get("end", "07:00")),
+            "silence_all": bool(qh.get("silence_all")),
+            "ramadan_exempt": list(vp.get("ramadan_exempt") or []),
+            "active_now": volume_policy.in_quiet_hours(now_local().replace(tzinfo=None), qh),
+        }
+    except Exception as e:
+        log.debug(f"quiet summary failed: {e}")
+        return {}
+
+
 def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[str] = None,
                            media_url: Optional[str] = None):
     """v1.9.9: confirm audio is ACTUALLY playing ~10s after the play command.
@@ -6434,6 +6452,7 @@ def api_state():
             "next_prayer": _next_prayer_with_effective(nxt),
             "scheduled_jobs": jobs_info,
             "ramadan": is_ramadan_today(),
+            "quiet": _quiet_summary(),   # v1.16.14: shown on the console header
             "hijri_now_sunset_aware": h_now,
             "now": now_local().isoformat(),
             "persistent_twilight": {

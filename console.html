@@ -992,6 +992,10 @@ body.cp-playing .cp-now{display:flex;}
   <div class="header">
     <div class="title">PRAYER TIMES</div>
     <div class="subtitle" id="location-display">Set your location in Settings</div>
+    <!-- v1.16.14: say plainly what happens overnight (owner ask). Filled by refresh(). -->
+    <!-- no onclick attribute: the i18n pass relabels elements by [onclick*=...] -->
+    <div id="quiet-line" title="Change in Settings → Advanced → Silent nights"
+         style="display:none;margin:6px auto 0;max-width:340px;line-height:1.35;font-size:.85em;color:var(--silver);cursor:pointer;text-align:center;"></div>
   </div>
 
   <div class="main">
@@ -1483,6 +1487,27 @@ body.cp-playing .cp-now{display:flex;}
             Keeps the call to prayer at full volume, quietens extra audio (dhikr,
             takbeeraat, duas), and silences it overnight so it won't disturb neighbours.
           </p>
+          <div class="setting-item">
+            <label>Quiet overnight</label>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input type="time" id="config-quiet-start" value="22:00" style="flex:0 0 auto;">
+              <span style="color:#888;">→</span>
+              <input type="time" id="config-quiet-end" value="07:00" style="flex:0 0 auto;">
+            </div>
+            <small id="quiet-help" style="display:block;color:#888;margin-top:4px;font-size:.8em;">
+              Extra audio is silenced between these times. The call to prayer and the
+              suhoor alarm always play.
+            </small>
+          </div>
+          <!-- v1.16.14: Silent nights — no sound at all overnight, with a Ramadan exception. -->
+          <div class="setting-item checkbox">
+            <input type="checkbox" id="config-silent-nights" onchange="updateQuietHelp()">
+            <label for="config-silent-nights"><strong>🌙 Silent nights</strong> — no sound at all between these times, the adhan included</label>
+          </div>
+          <div class="setting-item checkbox" style="margin-left:22px;">
+            <input type="checkbox" id="config-ramadan-exempt" checked onchange="updateQuietHelp()">
+            <label for="config-ramadan-exempt">In Ramadan, still play the suhoor alarm and the Fajr adhan</label>
+          </div>
           <details>
             <summary style="cursor:pointer;color:var(--gold);font-size:.9em;">Advanced</summary>
             <div class="setting-item" style="margin-top:8px;">
@@ -1492,18 +1517,6 @@ body.cp-playing .cp-now{display:flex;}
                      oninput="document.getElementById('extra-audio-volume-label').textContent=this.value">
               <small style="display:block;color:#888;margin-top:4px;font-size:.8em;">
                 How loud dhikr / takbeeraat / duas play, relative to the master volume.
-              </small>
-            </div>
-            <div class="setting-item">
-              <label>Quiet overnight</label>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <input type="time" id="config-quiet-start" value="22:00" style="flex:0 0 auto;">
-                <span style="color:#888;">→</span>
-                <input type="time" id="config-quiet-end" value="07:00" style="flex:0 0 auto;">
-              </div>
-              <small style="display:block;color:#888;margin-top:4px;font-size:.8em;">
-                Extra audio is silenced between these times. The call to prayer and the
-                suhoor alarm always play.
               </small>
             </div>
           </details>
@@ -3554,6 +3567,10 @@ async function loadConfig(options) {
       const qh = vp.quiet_hours || {};
       if ($('config-quiet-start')) $('config-quiet-start').value = qh.start || '22:00';
       if ($('config-quiet-end'))   $('config-quiet-end').value   = qh.end   || '07:00';
+      if ($('config-silent-nights')) $('config-silent-nights').checked = !!qh.silence_all;
+      if ($('config-ramadan-exempt')) $('config-ramadan-exempt').checked =
+        (vp.ramadan_exempt === undefined) || (vp.ramadan_exempt || []).length > 0;
+      updateQuietHelp();
     }
 
     /* C-2 / U-2 (v1.6.3): load madhab into the new dropdown. Default to
@@ -3715,8 +3732,11 @@ async function saveConfig() {
         quiet_hours: {
           strategy: 'CLOCK_ONLY',
           start: (($('config-quiet-start') || {}).value || '22:00'),
-          end:   (($('config-quiet-end')   || {}).value || '07:00')
-        }
+          end:   (($('config-quiet-end')   || {}).value || '07:00'),
+          silence_all: !!(($('config-silent-nights') || {}).checked)
+        },
+        ramadan_exempt: (($('config-ramadan-exempt') || {checked: true}).checked)
+          ? ['suhoor_alarm', 'adhan:fajr'] : []
       }
     };
     
@@ -4366,6 +4386,47 @@ function updateSchedulerHoldBanner(state) {
   }
 }
 
+/* v1.16.14: plain-language overnight behaviour, under the location + in Settings. */
+function quietLines(q) {
+  // [main line, detail line] — kept short: the side panels float over the header.
+  if (!q || !q.start) return null;
+  const span = `${q.start}–${q.end}`;
+  const now = q.active_now ? ' (now)' : '';
+  if (q.silence_all) {
+    return [`🌙 Silent nights ${span}${now} · no sound`,
+            (q.ramadan_exempt || []).length ? 'Ramadan: suhoor alarm + Fajr adhan still play' : 'Nothing plays overnight'];
+  }
+  if (q.considerate === false) return null;
+  return [`🤫 Quiet overnight ${span}${now}`, 'Extra audio silenced · adhan still plays'];
+}
+function renderQuietLine(q) {
+  const el = document.getElementById('quiet-line'); if (!el) return;
+  if (!el.dataset.wired) { el.dataset.wired = '1'; el.addEventListener('click', async () => {
+    await openSettingsModal('advanced');
+    setTimeout(() => { const t = document.getElementById('config-silent-nights');
+      if (t) t.scrollIntoView({block: 'center', behavior: 'smooth'}); }, 400);
+  }); }
+  const lines = quietLines(q);
+  el.replaceChildren();
+  if (!lines) { el.style.display = 'none'; return; }
+  const a = document.createElement('div'); a.textContent = lines[0];
+  const b = document.createElement('div'); b.textContent = lines[1];
+  b.style.cssText = 'font-size:.88em;opacity:.75;';
+  el.append(a, b);
+  el.style.display = 'block';
+}
+function updateQuietHelp() {
+  const h = document.getElementById('quiet-help'); if (!h) return;
+  const sn = ($('config-silent-nights') || {}).checked;
+  const ram = ($('config-ramadan-exempt') || {}).checked;
+  const re = document.getElementById('config-ramadan-exempt');
+  if (re) re.disabled = !sn;
+  h.textContent = sn
+    ? ('Nothing plays between these times, the adhan included.' +
+       (ram ? ' In Ramadan the suhoor alarm and the Fajr adhan still play.' : ''))
+    : 'Extra audio is silenced between these times. The call to prayer and the suhoor alarm always play.';
+}
+
 /* ----------------------- data refresh ----------------------- */
 async function refresh(){
   try {
@@ -4376,6 +4437,7 @@ async function refresh(){
     if (data.location) {
       $('location-display').textContent = `${data.location.city}, ${data.location.country}`;
     }
+    renderQuietLine(data.quiet);
 
     const times = { ...data.prayer_times || {} };
     

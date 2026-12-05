@@ -1386,6 +1386,16 @@ def L17_tv_and_retry():
       "unverified adhan must retry once, never after a user Stop")
     t("HIGH", cat, "music-app-evicted", "_claim_media_receiver(cast)" in app,
       "play_on_cast must evict a loaded music app before LOAD")
+    # v1.16.14: the console must say plainly what happens overnight.
+    try: html = src("console.html")
+    except Exception: html = ""
+    t("MEDIUM", cat, "console-shows-silent-nights",
+      'id="quiet-line"' in html and 'id="config-silent-nights"' in html
+      and "silence_all:" in html and '"quiet": _quiet_summary()' in app,
+      "header line + Settings toggle for Silent nights, fed by /api/state quiet")
+    t("HIGH", cat, "silent-nights-beats-considerate-off",
+      'if (p["quiet_hours"].get("silence_all") and in_quiet_hours' in src("volume_policy.py"),
+      "turning Considerate Mode off must not bring overnight sound back")
 
 def L16_portability():
     cat = "L16 portability"

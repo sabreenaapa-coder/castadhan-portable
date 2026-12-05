@@ -210,6 +210,11 @@ def resolve_play_volume(audio_type, speaker_base_volume, profile_config=None,
             now_local = datetime.now()
         base = max(0, min(int(round(float(speaker_base_volume))), 100))
         p = _merge(profile_config)
+        # Silent nights is its own owner choice, independent of Considerate Mode:
+        # turning Considerate Mode off must not quietly bring overnight sound back.
+        if (p["quiet_hours"].get("silence_all") and in_quiet_hours(now_local, p["quiet_hours"])
+                and not (ramadan and _ramadan_exempt(audio_type, prayer_name, p))):
+            return None
         if not p.get("enabled", True):
             return base  # policy off -> behave exactly as before (master volume)
 
