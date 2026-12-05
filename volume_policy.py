@@ -23,6 +23,16 @@ LOCKED DECISIONS
   Quiet hours: clock-only 22:00–07:00 (explainable). quiet_strategy flag reserved
   for a v2 astro/union mode; only CLOCK_ONLY is implemented.
 
+SILENT NIGHTS (v1.16.11, owner opt-in, OFF by default)
+  quiet_hours.silence_all: true -> EVERY sound is suppressed inside quiet hours,
+  the adhan included (a household that wants no sound overnight, e.g. no Fajr
+  adhan before 07:30). The ONLY things that can still play are listed in
+  `ramadan_exempt`, and only while it is Ramadan (default: the suhoor alarm and
+  the Fajr adhan). Entries are an audio_type ("suhoor_alarm") or
+  "audio_type:prayer" ("adhan:fajr"). A Ramadan-exempt sound also overrides a
+  per-type SUPPRESS, so the exemption is the owner's last word. With
+  silence_all off (the gift default) nothing about the locked design changes.
+
 FAIL-SAFE: an unknown type or ANY internal error resolves to the master volume
 (never None). A policy bug must never mute the adhan — worst case is "too loud."
 Duration rule (owner ask): an UNMAPPED, non-adhan clip longer than 60s is treated
@@ -73,7 +83,10 @@ _DEFAULT_TYPE = {"category": "CORE", "quiet": "ALLOW"}
 # Apartment profile = the gift default. Owner opts "up", never down.
 DEFAULT_POLICY = {
     "enabled": True,
-    "quiet_hours": {"strategy": "CLOCK_ONLY", "start": "22:00", "end": "07:00"},
+    "quiet_hours": {"strategy": "CLOCK_ONLY", "start": "22:00", "end": "07:00",
+                    "silence_all": False},
+    # Sounds that still play inside quiet hours during Ramadan (see SILENT NIGHTS).
+    "ramadan_exempt": ["suhoor_alarm", "adhan:fajr"],
     "category_ratios": dict(_DEFAULT_RATIOS),
     "types": {k: dict(v) for k, v in _DEFAULT_TYPES.items()},
     "default_type": dict(_DEFAULT_TYPE),
@@ -136,6 +149,18 @@ def in_quiet_hours(now, quiet_cfg):
     return t >= start or t < end   # wraps past midnight
 
 
+def _ramadan_exempt(audio_type, prayer_name, policy):
+    """True if this sound is on the Ramadan exemption list. Entries match either the
+    bare audio_type or "audio_type:prayer" (case-insensitive)."""
+    t = str(audio_type or "").strip().lower()
+    pr = str(prayer_name or "").strip().lower()
+    for entry in policy.get("ramadan_exempt") or []:
+        e = str(entry).strip().lower()
+        if e == t or (pr and e == f"{t}:{pr}"):
+            return True
+    return False
+
+
 def _classify(audio_type, policy, duration_s):
     """Return the {category, quiet} spec for an audio type. Explicit map wins;
     otherwise the duration rule (unmapped, non-adhan, >60s -> PERIPHERAL); else
@@ -163,7 +188,8 @@ def default_volume_pct(audio_type):
 
 
 def resolve_play_volume(audio_type, speaker_base_volume, profile_config=None,
-                        now_local=None, prayer_name=None, duration_s=None):
+                        now_local=None, prayer_name=None, duration_s=None,
+                        ramadan=False):
     """THE choke point. Decide how a clip should play right now.
 
     Args:
@@ -175,6 +201,7 @@ def resolve_play_volume(audio_type, speaker_base_volume, profile_config=None,
                            explicit Fajr-takbeeraat suppression).
       duration_s:          clip length in seconds, if known (for the duration rule
                            on unmapped types).
+      ramadan:             True if today is Ramadan (enables `ramadan_exempt`).
 
     Returns int 0–100 to play at, or None to suppress (caller logs 'suppressed').
     """
@@ -214,6 +241,12 @@ def resolve_play_volume(audio_type, speaker_base_volume, profile_config=None,
         category_volume = base * ratio
 
         if in_quiet_hours(now_local, p["quiet_hours"]):
+            # Ramadan exemption is checked first: it beats silence_all AND a
+            # per-type SUPPRESS (suhoor + Fajr must wake the house in Ramadan).
+            if ramadan and _ramadan_exempt(audio_type, prayer_name, p):
+                return int(round(category_volume))
+            if p["quiet_hours"].get("silence_all"):
+                return None   # Silent nights: nothing plays, adhan included.
             if behaviour == "SUPPRESS":
                 return None
             if behaviour == "ATTENUATE":

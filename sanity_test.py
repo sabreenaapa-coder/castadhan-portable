@@ -1008,6 +1008,23 @@ def L13_volume_policy():
         vk = vp.resolve_play_volume("wakeup", 100, None, _dt(2026, 1, 1, 6, 30))
         t("HIGH", cat, "alarms-sound-in-quiet-hours", vs == 50 and vk == 100,
           f"suhoor={vs} (expect 50) wakeup={vk} (expect 100)")
+        # v1.16.11 Silent nights — owner opt-in. silence_all mutes EVERYTHING in quiet
+        # hours (adhan included); outside Ramadan nothing gets through, in Ramadan only
+        # the suhoor alarm + Fajr adhan do. Daytime is untouched.
+        SN = {"quiet_hours": {"start": "22:00", "end": "07:30", "silence_all": True}}
+        F720 = _dt(2026, 1, 1, 7, 20)
+        off = [vp.resolve_play_volume("adhan", 100, SN, F720, "Fajr"),
+               vp.resolve_play_volume("suhoor_alarm", 100, SN, _dt(2026, 1, 1, 5, 0)),
+               vp.resolve_play_volume("fajr_warning", 100, SN, F720)]
+        t("HIGH", cat, "silent-nights-mutes-all", off == [None, None, None],
+          f"fajr/suhoor/warning -> {off} (expect all None outside Ramadan)")
+        ram = [vp.resolve_play_volume("adhan", 100, SN, F720, "Fajr", ramadan=True),
+               vp.resolve_play_volume("suhoor_alarm", 100, SN, _dt(2026, 1, 1, 5, 0), ramadan=True),
+               vp.resolve_play_volume("adhan", 100, SN, _dt(2026, 1, 1, 22, 30), "Isha", ramadan=True)]
+        t("HIGH", cat, "silent-nights-ramadan-exempt", ram == [100, 50, None],
+          f"fajr/suhoor/isha in Ramadan -> {ram} (expect [100, 50, None])")
+        vday = vp.resolve_play_volume("adhan", 80, SN, DAY, "Dhuhr")
+        t("HIGH", cat, "silent-nights-daytime-untouched", vday == 80, f"dhuhr@80 -> {vday}")
     except Exception as e:
         err("HIGH", cat, "volume-policy-overall", e)
 

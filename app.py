@@ -3450,8 +3450,15 @@ def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, pr
                 dur = _audio_duration_seconds(AUDIO[audio_type])
             except Exception:
                 dur = None
+        # v1.16.11: Ramadan flag for the silent-nights exemption (suhoor + Fajr).
+        # is_ramadan_today() is cached per day and returns False on any error.
+        try:
+            ramadan = bool(is_ramadan_today())
+        except Exception:
+            ramadan = False
         vol_pct = volume_policy.resolve_play_volume(
-            audio_type or "", base_pct, CFG.get("volume_policy"), now_local(), prayer_name, dur)
+            audio_type or "", base_pct, CFG.get("volume_policy"), now_local(), prayer_name, dur,
+            ramadan=ramadan)
     except Exception as e:
         log.error(f"volume_policy error (playing at master volume): {e}")
         vol_pct = int(round(volume * 100))
