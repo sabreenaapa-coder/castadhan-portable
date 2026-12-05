@@ -2448,6 +2448,41 @@ def _stop_cast_quietly(cast) -> bool:
         return False
 
 
+_APP_MEDIA_RECEIVER = "CC1AD845"   # Default Media Receiver — what play_media expects
+_APP_BACKDROP = "E8C28D3C"         # idle/ambient screen — nothing to evict
+
+
+def _claim_media_receiver(cast) -> None:
+    """Evict any OTHER cast app (Spotify, YouTube Music, ...) before we play.
+
+    pychromecast builds cast.media_controller with app_must_match=False, so
+    when a music app is still loaded on the speaker — paused or "stopped" from
+    the phone, but not quit — its media namespace satisfies send_message() and
+    our LOAD goes to THAT app instead of launching the Default Media Receiver.
+    The music app rejects our mp3, block_until_active() returns on its own
+    still-live session, and our follow-up mc.play() RESUMES THE SONG in place
+    of the adhan (the verifier then sees PLAYING and logs PASS).
+
+    Launching the Default Media Receiver replaces the foreign app. Only acts
+    when a non-DMR, non-idle app is loaded, so an idle speaker is untouched
+    (play_media launches DMR there anyway — no extra chime, B-Belgium-73).
+    Never raises: on any failure we fall through to the normal play path."""
+    try:
+        app_id = getattr(cast, "app_id", None)
+        if not app_id or app_id in (_APP_MEDIA_RECEIVER, _APP_BACKDROP):
+            return
+        app_name = getattr(cast, "app_display_name", None) or app_id
+        log.info(f"🎵 {cast.name} has '{app_name}' loaded — replacing it with the "
+                 f"media receiver so the audio doesn't resume that app's track")
+        try:
+            cast.start_app(_APP_MEDIA_RECEIVER)
+        except Exception as e:
+            log.warning(f"start_app(DMR) failed on {cast.name} ({e}); trying quit_app")
+            cast.quit_app()
+    except Exception as e:
+        log.warning(f"Could not clear foreign app on {getattr(cast, 'name', '?')}: {e}")
+
+
 def _disconnect_cast_quietly(cast):
     """v1.7.3: stop a Chromecast object's socket_client thread so it doesn't
     leak. pychromecast spawns a background thread per Chromecast object that
@@ -3480,6 +3515,7 @@ def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, pr
         # v1.7.1: ensure_connected may return a FRESH cast object if the cached
         # one had a stale socket. Use the return value, not the original.
         cast = ensure_connected(cast)
+        _claim_media_receiver(cast)
         cast.set_volume(volume)
         mc = cast.media_controller
         mc.play_media(media_url, content_type="audio/mpeg", stream_type="BUFFERED")
