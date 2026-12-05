@@ -1008,6 +1008,7 @@ def L13_volume_policy():
         vk = vp.resolve_play_volume("wakeup", 100, None, _dt(2026, 1, 1, 6, 30))
         t("HIGH", cat, "alarms-sound-in-quiet-hours", vs == 50 and vk == 100,
           f"suhoor={vs} (expect 50) wakeup={vk} (expect 100)")
+
         # v1.16.11 Silent nights — owner opt-in. silence_all mutes EVERYTHING in quiet
         # hours (adhan included); outside Ramadan nothing gets through, in Ramadan only
         # the suhoor alarm + Fajr adhan do. Daytime is untouched.
@@ -1323,6 +1324,56 @@ def L15_master_mute():
 # pre-warm runs 3 MINUTES before each adhan — enough ghosts and the prayer fires
 # mid-discovery.
 # ─────────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Layer 17 — v1.16.12: TVs are never cast to; unverified adhans retry once;
+# a loaded music app is evicted before the adhan. STATIC + pure-logic, run anywhere.
+# ─────────────────────────────────────────────────────────────────────────────
+def L17_tv_and_retry():
+    cat = "L17 tv+retry"
+    try: app = src("app.py")
+    except Exception as e: err("HIGH", cat, "l17-source-app-readable", e); return
+
+    # Pure logic: lift _looks_like_video_device out of app.py and exercise it.
+    try:
+        import ast, re as _re
+        tree = ast.parse(app)
+        node = next(n for n in tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_looks_like_video_device")
+        rx = next(n for n in tree.body if isinstance(n, ast.Assign)
+                  and getattr(n.targets[0], "id", "") == "_VIDEO_NAME_RE")
+        ns = {"_re_video": _re}
+        exec(compile(ast.Module([rx, node], []), "app.py", "exec"), ns)
+        f = ns["_looks_like_video_device"]
+        cases = [
+            (dict(name='65" Neo QLED'), True),                       # Rayyan's TV, no hard signal
+            (dict(name="Lounge", ca=4101), True),                    # video bit set
+            (dict(name="TV room speaker", ca=2052), False),          # speaker named "TV"
+            (dict(name="Kitchen", model="Google Nest Mini", cast_type="audio"), False),
+            (dict(name="whole house", cast_type="group"), False),    # groups always pass
+            (dict(name="Living TV group", port=32187), False),       # group port
+            (dict(name="Bedroom", model="Chromecast", cast_type="cast"), True),
+        ]
+        bad = [(kw, want) for kw, want in cases if f(**kw) != want]
+        t("HIGH", cat, "tv-detection-logic", not bad, f"mismatches: {bad or 'none'}")
+    except Exception as e:
+        err("HIGH", cat, "tv-detection-logic", e)
+
+    t("HIGH", cat, "tv-filtered-before-connect",
+      "_looks_like_video_device(name, info.model_name" in app
+      and app.index("_looks_like_video_device(name, info.model_name")
+          < app.index("cast = pychromecast.get_chromecast_from_cast_info(info, browser.zc)"),
+      "TV check must run before get_chromecast_from_cast_info (no session to a TV)")
+    t("HIGH", cat, "tv-cached-ip-purged", "cached entry at a TV's address" in app,
+      "known_speakers entries at a TV's IP must be dropped before the cached-IP fallback")
+    t("HIGH", cat, "tv-blocked-in-add-by-ip", "looks like a TV. CastAdhan only plays" in app,
+      "add_by_ip must refuse TVs")
+    t("HIGH", cat, "tv-default-blocked", "'allow_video_devices': False" in app,
+      "schema default must block video devices")
+    t("HIGH", cat, "adhan-retry-once", 'RETRY_PASS' in app and "_last_stop_ts < started_at" in app,
+      "unverified adhan must retry once, never after a user Stop")
+    t("HIGH", cat, "music-app-evicted", "_claim_media_receiver(cast)" in app,
+      "play_on_cast must evict a loaded music app before LOAD")
+
 def L16_portability():
     cat = "L16 portability"
     try: app = src("app.py")
@@ -1423,7 +1474,7 @@ for fn in [L1_system, L2_config, L3_discovery, L4_scheduler, L5_api,
            L6_ui, L7_audio, L7b_scheduled_audio,
            L8_religion, L9_autoupdate, L9b_wifi_wizard, L10_tailscale, L11_history,
            L12_connectivity, L13_volume_policy, L14_incident_net, L15_master_mute,
-           L16_portability]:
+           L16_portability, L17_tv_and_retry]:
     try:
         fn()
     except Exception as e:

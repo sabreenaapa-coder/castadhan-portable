@@ -196,6 +196,9 @@ DEFAULT_CONFIG = {
         # is sufficient on its own — see B-Belgium-1 (Dutch "Huiskamer").
         'include_if_name_contains': '',
         'exclude_if_name_contains_any': ['display', 'hub', 'nest hub'],
+        # v1.16.12: TVs / screens are never cast to (owner ask, all units). Set
+        # true only for a house that genuinely wants the adhan on a TV.
+        'allow_video_devices': False,
         'suhoor_exclude_names': [],
         'audio_routing': {}  # Per-speaker audio routing: {"speaker_name": {"adhan": true, "morning_dhikr": false, ...}}
     },
@@ -1888,11 +1891,112 @@ def _avahi_browse_cast_devices(timeout_s: float = 4.0):
             friendly = m.group(1) if m else parts[3]
             if not ip or not friendly:
                 continue
-            out.append({"name": friendly, "ip": ip})
+            mca = _re.search(r'"ca=(\d+)"', txt)
+            try:
+                aport = int(parts[8])
+            except (ValueError, IndexError):
+                aport = None
+            out.append({"name": friendly, "ip": ip,
+                        "ca": int(mca.group(1)) if mca else None, "port": aport})
         return out
     except Exception as e:
         log.debug(f"avahi-browse helper failed (non-fatal): {e}")
         return []
+
+# ─────────────────────────────────────────────────────────────────────────────
+# v1.16.12 — TVs are never CastAdhan targets (owner ask, every unit).
+#
+# Casting to a TV was a constant annoyance: discovery opened a Cast session to
+# the TV every 30 min and 3 min before each prayer, and a TV that was ever
+# enabled played the adhan out of sync with the speakers (Rayyan's 65" Neo QLED,
+# Dec 2026 — plus its B-Belgium-34 duplicate row '65\' at the same IP). The
+# fix filters screens out BEFORE a cast object is constructed, so CastAdhan
+# never even connects to them:
+#   • mDNS TXT `ca` (Cast capability bitmask): bit 0 = VIDEO_OUT. Speakers and
+#     speaker groups don't set it; TVs, Chromecast dongles and Nest Hubs do.
+#   • pychromecast's own model table (cast_type == "cast").
+#   • name / model words (TV, QLED, OLED, Bravia, ...) for TVs whose mDNS record
+#     we didn't see this cycle.
+# Every screen's IP goes into video_devices.json so the cached-IP fallback
+# (known_speakers.json) can never re-probe it, which is how the '65\' row kept
+# coming back. Opt out per unit with speakers.allow_video_devices: true.
+# ─────────────────────────────────────────────────────────────────────────────
+import re as _re_video
+_VIDEO_NAME_RE = _re_video.compile(
+    r"\b(tv|televisions?|qled|oled|neo\s*qled|bravia|the frame|shield|chromecast|"
+    r"google tv|android tv|fire tv|smart tv|projector)\b", _re_video.IGNORECASE)
+_VIDEO_DEVICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices.json")
+_video_logged = set()   # log each excluded screen once per process, not every cycle
+
+
+def _video_devices_allowed() -> bool:
+    try:
+        return bool(SPK.get("allow_video_devices", False))
+    except Exception:
+        return False
+
+
+def _looks_like_video_device(name=None, model=None, cast_type=None, ca=None, port=None) -> bool:
+    """True if a Cast device is a TV / screen. Speaker groups never are."""
+    if cast_type == "group" or (port is not None and int(port) != 8009):
+        return False
+    # Hard signals decide on their own, so a speaker merely NAMED "TV room
+    # speaker" (ca without the video bit, or a known audio model) still plays.
+    if ca is not None:
+        try:
+            return bool(int(ca) & 0x1)
+        except (TypeError, ValueError):
+            pass
+    if cast_type in ("cast", "audio"):
+        return cast_type == "cast"
+    # No hard signal (cached IP, unknown model): fall back to name/model words.
+    return any(v and _VIDEO_NAME_RE.search(str(v)) for v in (name, model))
+
+
+def _mdns_capabilities(info, zc):
+    """Read the `ca` capability bitmask from a CastInfo's mDNS record (or None)."""
+    try:
+        from pychromecast.models import MDNSServiceInfo
+        for svc in getattr(info, "services", ()) or ():
+            if isinstance(svc, MDNSServiceInfo):
+                si = zc.get_service_info("_googlecast._tcp.local.", svc.name, 500)
+                if si and si.properties:
+                    raw = si.properties.get(b"ca")
+                    if raw:
+                        return int(raw.decode() if isinstance(raw, bytes) else raw)
+    except Exception as e:
+        log.debug(f"ca lookup failed for {getattr(info, 'friendly_name', '?')}: {e}")
+    return None
+
+
+def _load_video_devices() -> dict:
+    try:
+        if os.path.exists(_VIDEO_DEVICES_FILE):
+            with open(_VIDEO_DEVICES_FILE) as f:
+                d = json.load(f)
+                return d if isinstance(d, dict) else {}
+    except Exception as e:
+        log.debug(f"Could not read video_devices.json: {e}")
+    return {}
+
+
+def _save_video_devices(d: dict) -> None:
+    try:
+        tmp = _VIDEO_DEVICES_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f, indent=2)
+        os.replace(tmp, _VIDEO_DEVICES_FILE)
+    except Exception as e:
+        log.warning(f"Could not save video_devices.json: {e}")
+
+
+def _note_video_device(name, host, why, video_map: dict) -> None:
+    if host:
+        video_map[host] = name
+    if name not in _video_logged:
+        _video_logged.add(name)
+        log.info(f"📺 Not using '{name}' ({host or 'no ip'}): it is a TV/screen ({why}). "
+                 f"CastAdhan never casts to TVs (speakers.allow_video_devices to override).")
 
 # B-Belgium-74 (v1.16.4): a CastAdhan is a PORTABLE product — it travels, and at
 # every new house it meets a new set of speakers on a new subnet. known_speakers.json
@@ -2132,6 +2236,10 @@ def discover_casts():
         found_general = []
         new_known_map = dict(known_map)  # start from existing so we don't lose entries
         found_names = set()  # track names we've already added (avoid duplicates)
+        # v1.16.12: screens are filtered before any cast object is built.
+        block_video = not _video_devices_allowed()
+        video_map = _load_video_devices() if block_video else {}
+        _video_before = dict(video_map)
 
         for uuid, info in browser.devices.items():
             if shutdown_event.is_set():
@@ -2145,6 +2253,11 @@ def discover_casts():
             if any(x in lname for x in excludes):
                 log.info(f"Excluding device (matches exclusion rule): {name}")
                 continue
+            if block_video:
+                _ca = _mdns_capabilities(info, browser.zc)
+                if _looks_like_video_device(name, info.model_name, info.cast_type, _ca, info.port):
+                    _note_video_device(name, info.host, f"model={info.model_name!r} ca={_ca}", video_map)
+                    continue
 
             try:
                 cast = pychromecast.get_chromecast_from_cast_info(info, browser.zc)
@@ -2168,6 +2281,10 @@ def discover_casts():
             avahi_seen = _avahi_browse_cast_devices()
             for entry in avahi_seen:
                 aname, aip = entry["name"], entry["ip"]
+                if block_video and (aip in video_map or _looks_like_video_device(
+                        aname, None, None, entry.get("ca"), entry.get("port"))):
+                    _note_video_device(aname, aip, f"avahi ca={entry.get('ca')}", video_map)
+                    continue
                 if aname not in new_known_map:
                     log.info(f"📡 avahi-browse found Cast device not in known_speakers: '{aname}' @ {aip} — adding")
                     # Add ONLY to new_known_map (the working copy that will be
@@ -2188,6 +2305,14 @@ def discover_casts():
         # direct-IP fallback path. Without this, Slaap would be in known_map AND
         # known_speakers.json after the next discovery but wouldn't actually be
         # connected to during THIS discovery cycle.
+        if block_video:
+            for _vn, _vh in list(new_known_map.items()):
+                if _vh in video_map or _looks_like_video_device(_vn):
+                    _note_video_device(_vn, _vh, "cached entry at a TV's address", video_map)
+                    new_known_map.pop(_vn, None)
+            if video_map != _video_before:
+                _save_video_devices(video_map)
+
         from pychromecast.discovery import HostServiceInfo
         for name, host in new_known_map.items():
             if name in found_names:
@@ -2313,6 +2438,12 @@ def discover_casts():
             import re as _re_b46
             _IP_RE = _re_b46.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
             _names = {c.name for c in found_general}
+            if block_video:
+                for _vname in set(video_map.values()) - _names:
+                    for _bucket in (UI["enabled"]["speakers"], UI["volumes"]):
+                        if _vname in _bucket:
+                            del _bucket[_vname]
+                            log.info(f"Removed TV '{_vname}' from speaker settings (v1.16.12)")
             for _k in list(UI["enabled"]["speakers"].keys()):
                 if _IP_RE.match(_k) and _k not in _names:
                     del UI["enabled"]["speakers"][_k]
@@ -3386,6 +3517,8 @@ def stop_all_audio():
          a forceful fallback. quit_app on its own would always work, but stop() is gentler
          (keeps the receiver app warm for the next play) so we try it first.
     """
+    global _last_stop_ts
+    _last_stop_ts = time.time()   # v1.16.12: an adhan the user stopped is never retried
     # B-Belgium-25 (v1.7.4): cancel any pending chained-audio jobs (takbeeraat
     # / twilight) BEFORE stopping playback. These are scheduled as delayed
     # APScheduler jobs (~3.5 min after an adhan). If the user hits Stop while
@@ -5532,7 +5665,7 @@ def _play_to_targets(media_relpath: str, target: Optional[str] = None, audio_typ
             # casts_played is now only the speakers that really got the media,
             # so a muted box no longer gets a phantom FAIL_VERIFIED (or the
             # phantom chime the poller used to trigger — B-Belgium-73).
-            _verify_playback_async(casts_played, audio_type, prayer_name)
+            _verify_playback_async(casts_played, audio_type, prayer_name, media_url=url)
         return played
     except Exception as e:
         log.error(f"Error playing media {media_relpath}: {e}")
@@ -5676,7 +5809,12 @@ def _log_play(audio_type: str, prayer_name: Optional[str], status: str, speakers
         # Logging must never break playback. Swallow.
         log.error(f"_log_play internal error: {e}")
 
-def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[str] = None):
+_last_stop_ts = 0.0          # v1.16.12: set by stop_all_audio()
+_ADHAN_RETRY_WAIT_S = 12     # how long after the retry to check again
+
+
+def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[str] = None,
+                           media_url: Optional[str] = None):
     """v1.9.9: confirm audio is ACTUALLY playing ~10s after the play command.
 
     Until now PASS meant "command sent". During masood's SD-card failure
@@ -5690,6 +5828,14 @@ def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[s
     Warnings/dhikr can be legitimately routed off per-speaker, which would
     make a blanket verifier cry wolf.
 
+    v1.16.12 — RETRY: for the adhan, if nothing is playing at +10s the play is
+    sent ONCE more (fresh connection) and checked again. Rayyan's unit showed
+    ~1 in 10 August adhans accepted by the speaker group but never started —
+    the "speakers keep disconnecting" complaint. Recorded as RETRY_PASS when the
+    retry rescues it; FAIL_VERIFIED (+ Telegram) only if the retry fails too.
+    Never retried if the user pressed Stop / Emergency Stop since the play, or
+    the scheduler is on hold.
+
     Fail-open: any exception in the poller degrades to "no verification",
     never to a false FAIL. Success is logged at INFO, not appended to history
     (keeps the JSONL lean; absence of FAIL_VERIFIED == verified-or-unverifiable)."""
@@ -5698,31 +5844,60 @@ def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[s
     if not (audio_type == "adhan" or (audio_type or "").startswith("scheduled:")):
         return
 
+    started_at = time.time()
+
+    def _playing_now():
+        playing = []
+        for cast in casts:
+            try:
+                mc = cast.media_controller
+                # B-Belgium-73: update_status() on an IDLE speaker LAUNCHES
+                # the media receiver — the speaker chimes and the poller
+                # then reports "not playing" anyway. If the receiver isn't
+                # up, the device cannot be playing: that IS the answer.
+                if _media_receiver_active(cast):
+                    try:
+                        mc.update_status()
+                        time.sleep(1)
+                    except Exception:
+                        pass   # cached status is still usable
+                state = getattr(getattr(mc, "status", None), "player_state", None)
+                if state in ("PLAYING", "BUFFERING"):
+                    playing.append(cast.name)
+            except Exception as e:
+                log.debug(f"verify: status read failed for "
+                          f"{getattr(cast, 'name', '?')}: {e}")
+        return playing
+
     def _poll():
         try:
             time.sleep(10)
             if shutdown_event.is_set():
                 return
-            playing = []
-            for cast in casts:
-                try:
-                    mc = cast.media_controller
-                    # B-Belgium-73: update_status() on an IDLE speaker LAUNCHES
-                    # the media receiver — the speaker chimes and the poller
-                    # then reports "not playing" anyway. If the receiver isn't
-                    # up, the device cannot be playing: that IS the answer.
-                    if _media_receiver_active(cast):
-                        try:
-                            mc.update_status()
-                            time.sleep(1)
-                        except Exception:
-                            pass   # cached status is still usable
-                    state = getattr(getattr(mc, "status", None), "player_state", None)
-                    if state in ("PLAYING", "BUFFERING"):
-                        playing.append(cast.name)
-                except Exception as e:
-                    log.debug(f"verify: status read failed for "
-                              f"{getattr(cast, 'name', '?')}: {e}")
+            playing = _playing_now()
+            if (not playing and audio_type == "adhan" and media_url
+                    and _last_stop_ts < started_at and not _scheduler_held()
+                    and not shutdown_event.is_set()):
+                log.warning(f"🔁 Adhan {prayer_name or ''} not playing 10s after the play "
+                            f"command — retrying once on {[c.name for c in casts]}")
+                resent = 0
+                for cast in casts:
+                    try:
+                        if play_on_cast(cast, media_url, _speaker_volume(cast.name),
+                                        audio_type, prayer_name):
+                            resent += 1
+                    except Exception as e:
+                        log.warning(f"adhan retry failed on {getattr(cast, 'name', '?')}: {e}")
+                if resent:
+                    time.sleep(_ADHAN_RETRY_WAIT_S)
+                    if _last_stop_ts >= started_at:
+                        return   # user stopped it during the retry — respect that
+                    playing = _playing_now()
+                    if playing:
+                        log.info(f"✓ Adhan {prayer_name or ''} rescued by retry: {playing}")
+                        _log_play(audio_type, prayer_name, "RETRY_PASS",
+                                  speakers_count=len(playing))
+                        return
             if playing:
                 log.info(f"✓ Playback verified for {audio_type} "
                          f"{prayer_name or ''}: {playing}")
@@ -6651,6 +6826,33 @@ def api_add_speaker_by_ip():
             friendly = handshake_name
         else:
             friendly = ip
+
+        # v1.16.12: TVs are never CastAdhan targets, even when added by hand.
+        if not _video_devices_allowed():
+            _vmap = _load_video_devices()
+            _model = None
+            _ctype = None
+            try:
+                from pychromecast.dial import get_device_info as _gdi
+                _di = _gdi(ip, timeout=5)
+                if _di and _di.model_name and _di.model_name != "Unknown model name":
+                    _model = _di.model_name
+                    _ctype = _di.cast_type
+                    if _di.cast_type == "cast" and ip not in _vmap:
+                        _vmap[ip] = friendly
+            except Exception:
+                pass
+            if ip in _vmap or _looks_like_video_device(friendly, _model, _ctype) \
+                    or (_ctype is None and _looks_like_video_device(handshake_name)):
+                _vmap.setdefault(ip, friendly)
+                _save_video_devices(_vmap)
+                try:
+                    _disconnect_cast_bounded(cast, timeout_seconds=3.0)
+                except Exception:
+                    pass
+                return jsonify({"ok": False, "error": (
+                    f"{friendly} ({ip}) looks like a TV. CastAdhan only plays on "
+                    f"speakers and speaker groups, never on TVs.")}), 400
 
         # Persist to known_speakers.json. B-Belgium-34 (v1.9.3): de-duplicate
         # by IP before inserting — any prior entry pointing at this IP (whether
