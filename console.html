@@ -1475,6 +1475,33 @@ body.cp-playing .cp-now{display:flex;}
           </div>
         </div>
 
+        <!-- v1.16.15: Silent nights is its own section, for every unit, with its own
+             From/Until times (the same times Considerate Mode uses overnight). -->
+        <div class="control-group" id="silent-nights-group">
+          <h4>🌙 Silent nights</h4>
+          <div class="setting-item checkbox">
+            <input type="checkbox" id="config-silent-nights" onchange="updateQuietHelp()">
+            <label for="config-silent-nights"><strong>Silent nights</strong> — no sound at all between these times, the adhan included</label>
+          </div>
+          <div class="setting-item">
+            <label>Overnight times</label>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="color:#888;">From</span>
+              <input type="time" id="config-quiet-start" value="22:00" style="flex:0 0 auto;">
+              <span style="color:#888;">until</span>
+              <input type="time" id="config-quiet-end" value="07:00" style="flex:0 0 auto;">
+            </div>
+            <small id="quiet-help" style="display:block;color:#888;margin-top:4px;font-size:.8em;">
+              Extra audio is silenced between these times. The call to prayer and the
+              suhoor alarm always play.
+            </small>
+          </div>
+          <div class="setting-item checkbox" style="margin-left:22px;">
+            <input type="checkbox" id="config-ramadan-exempt" checked onchange="updateQuietHelp()">
+            <label for="config-ramadan-exempt">In Ramadan, still play the suhoor alarm and the Fajr adhan</label>
+          </div>
+        </div>
+
         <!-- Considerate Mode (v1.8.8) — aunt-facing, plain language. Two levels:
              the toggle, then an Advanced disclosure. No jargon shown to the user. -->
         <div class="control-group">
@@ -1486,28 +1513,8 @@ body.cp-playing .cp-now{display:flex;}
           <p style="font-size:.85em;color:#888;margin:2px 0 8px 0;">
             Keeps the call to prayer at full volume, quietens extra audio (dhikr,
             takbeeraat, duas), and silences it overnight so it won't disturb neighbours.
+            Overnight uses the Silent nights times above.
           </p>
-          <div class="setting-item">
-            <label>Quiet overnight</label>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <input type="time" id="config-quiet-start" value="22:00" style="flex:0 0 auto;">
-              <span style="color:#888;">→</span>
-              <input type="time" id="config-quiet-end" value="07:00" style="flex:0 0 auto;">
-            </div>
-            <small id="quiet-help" style="display:block;color:#888;margin-top:4px;font-size:.8em;">
-              Extra audio is silenced between these times. The call to prayer and the
-              suhoor alarm always play.
-            </small>
-          </div>
-          <!-- v1.16.14: Silent nights — no sound at all overnight, with a Ramadan exception. -->
-          <div class="setting-item checkbox">
-            <input type="checkbox" id="config-silent-nights" onchange="updateQuietHelp()">
-            <label for="config-silent-nights"><strong>🌙 Silent nights</strong> — no sound at all between these times, the adhan included</label>
-          </div>
-          <div class="setting-item checkbox" style="margin-left:22px;">
-            <input type="checkbox" id="config-ramadan-exempt" checked onchange="updateQuietHelp()">
-            <label for="config-ramadan-exempt">In Ramadan, still play the suhoor alarm and the Fajr adhan</label>
-          </div>
           <details>
             <summary style="cursor:pointer;color:var(--gold);font-size:.9em;">Advanced</summary>
             <div class="setting-item" style="margin-top:8px;">
@@ -4403,7 +4410,7 @@ function renderQuietLine(q) {
   const el = document.getElementById('quiet-line'); if (!el) return;
   if (!el.dataset.wired) { el.dataset.wired = '1'; el.addEventListener('click', async () => {
     await openSettingsModal('advanced');
-    setTimeout(() => { const t = document.getElementById('config-silent-nights');
+    setTimeout(() => { const t = document.getElementById('silent-nights-group');
       if (t) t.scrollIntoView({block: 'center', behavior: 'smooth'}); }, 400);
   }); }
   const lines = quietLines(q);
@@ -4424,7 +4431,7 @@ function updateQuietHelp() {
   h.textContent = sn
     ? ('Nothing plays between these times, the adhan included.' +
        (ram ? ' In Ramadan the suhoor alarm and the Fajr adhan still play.' : ''))
-    : 'Extra audio is silenced between these times. The call to prayer and the suhoor alarm always play.';
+    : 'Silent nights is off. (With Considerate Mode on, only extra audio is quietened at these times; the call to prayer still plays.)';
 }
 
 /* ----------------------- data refresh ----------------------- */

@@ -1396,6 +1396,42 @@ def L17_tv_and_retry():
     t("HIGH", cat, "silent-nights-beats-considerate-off",
       'if (p["quiet_hours"].get("silence_all") and in_quiet_hours' in src("volume_policy.py"),
       "turning Considerate Mode off must not bring overnight sound back")
+    t("MEDIUM", cat, "silent-nights-own-section",
+      'id="silent-nights-group"' in html and 'id="config-quiet-start"' in html
+      and 'id="config-quiet-end"' in html,
+      "Silent nights must be its own Settings section with editable From/Until times")
+
+    # v1.16.15: never cast to a speaker group AND to the speakers inside it.
+    try:
+        import ast, time as _t, types as _ty, logging as _lg
+        tree = ast.parse(app)
+        want = {"_norm_uuid", "_is_group_cast", "_covered_by_group", "_groups_first"}
+        ns = {"time": _t, "log": _lg.getLogger("sanity"), "_group_members_cache": {},
+              "_recent_group_plays": {}, "_GROUP_COVER_WINDOW_S": 120}
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name in want:
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+        def C(name, uuid, ctype, port=8009):
+            return _ty.SimpleNamespace(name=name, uuid=uuid,
+                                       cast_info=_ty.SimpleNamespace(cast_type=ctype, port=port))
+        g, m, o = C("khan", "aa-1", "group", 32187), C("Office speaker", "bb-2", "audio"), C("Hall", "cc-3", "audio")
+        ok_order = ns["_groups_first"]([m, o, g])[0] is g
+        ns["_group_members_cache"]["aa1"] = {"ids": {"bb2"}, "names": {"office speaker"}, "name": "khan"}
+        before = ns["_covered_by_group"](m, "u") is None
+        ns["_recent_group_plays"]["aa1"] = ("u", _t.time(), "khan")
+        ok = (ok_order and before and ns["_covered_by_group"](m, "u") == "khan"
+              and ns["_covered_by_group"](o, "u") is None
+              and ns["_covered_by_group"](m, "other") is None
+              and ns["_covered_by_group"](g, "u") is None)
+        t("CRITICAL", cat, "group-members-not-double-cast", ok,
+          "a member speaker must be skipped only while its own group plays the same audio")
+    except Exception as e:
+        err("CRITICAL", cat, "group-members-not-double-cast", e)
+    t("HIGH", cat, "group-dedup-wired",
+      "found_general = _groups_first(found_general)" in app
+      and "_covered_by_group(cast, media_url)" in app
+      and app.count("dedupe_groups=False") >= 3,
+      "groups ordered first; play_on_cast skips covered members; single-speaker plays exempt")
 
 def L16_portability():
     cat = "L16 portability"

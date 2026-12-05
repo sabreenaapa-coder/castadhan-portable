@@ -2429,6 +2429,7 @@ def discover_casts():
             # Only disconnect old objects that are NOT carried over by identity.
             old_casts = list(_general_casts)
             new_ids = {id(c) for c in found_general}
+            found_general = _groups_first(found_general)   # v1.16.15
             _general_casts = found_general
             for c in found_general:
                 if c.name not in _speaker_playback_status:
@@ -3605,7 +3606,100 @@ def stop_all_audio():
 
 _last_suppress_log = {}  # audio_type -> "YYYYmmddHHMM": dedupe SUPPRESSED log to once/event
 
-def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, prayer_name: str = None) -> bool:
+# ═════════════════════════════════════════════════════════════════════════════
+# v1.16.15 — SPEAKER GROUPS: never cast to a group AND to the speakers inside it.
+# High Point (Dec 2026): 3 physical speakers, but the Pi had them enabled
+# individually PLUS four Google Home groups containing them, so every adhan was
+# sent 5–7 times. Each extra LOAD to a member pulls that speaker out of the
+# group's session; the group then fights to resume — the "on, off, on, off
+# until it finally starts" the family heard, worst on long Quran recitations.
+# Fix: groups are played first (discover_casts orders them first); when a group
+# accepts a piece of audio we remember it, and any of its member speakers asked
+# to play the same audio shortly after is skipped. The group already plays on
+# it, in sync. If the group is off / un-routed / fails, nothing is remembered and
+# the members play as before. Single-speaker plays (tests, "play on X") are
+# never de-duplicated.
+# ═════════════════════════════════════════════════════════════════════════════
+_group_members_cache = {}   # group uuid (normalised) -> {"ids": set, "names": set, "name": str}
+_recent_group_plays = {}    # group uuid (normalised) -> (media_url, ts, group_name)
+_GROUP_COVER_WINDOW_S = 120
+
+
+def _norm_uuid(u) -> str:
+    return str(u or "").replace("-", "").strip().lower()
+
+
+def _is_group_cast(cast) -> bool:
+    """True for a Google Home speaker group (cast_type 'group'; groups also listen
+    on a port other than 8009)."""
+    try:
+        info = getattr(cast, "cast_info", None)
+        ctype = getattr(info, "cast_type", None) or getattr(cast, "cast_type", None)
+        if ctype:
+            return ctype == "group"
+        port = getattr(info, "port", None)
+        return port is not None and int(port) != 8009
+    except Exception:
+        return False
+
+
+def _refresh_group_members(cast, wait_s: float = 2.0) -> None:
+    """Ask a (connected) group which speakers it contains; cache the answer so a
+    fresh cast object, or a group that is slow to reply, still has members."""
+    if not _is_group_cast(cast):
+        return
+    try:
+        from pychromecast.controllers.multizone import MultizoneController
+        mz = getattr(cast, "_castadhan_mz", None)
+        if mz is None:
+            mz = MultizoneController(cast.uuid)
+            cast.register_handler(mz)
+            cast._castadhan_mz = mz
+        mz.update_members()
+        deadline = time.time() + wait_s
+        while not mz.members and time.time() < deadline:
+            time.sleep(0.1)
+        members = dict(getattr(mz, "_members", {}) or {})
+    except Exception as e:
+        log.debug(f"group members lookup failed for {getattr(cast, 'name', '?')}: {e}")
+        return
+    if members:
+        gid = _norm_uuid(cast.uuid)
+        names = sorted(str(v) for v in members.values())
+        prev = _group_members_cache.get(gid) or {}
+        if sorted(prev.get("names") or []) != sorted(n.strip().lower() for n in names):
+            log.info(f"🔗 Speaker group '{cast.name}' contains: {names}")
+        _group_members_cache[gid] = {
+            "ids": {_norm_uuid(k) for k in members},
+            "names": {str(v).strip().lower() for v in members.values()},
+            "name": cast.name,
+        }
+
+
+def _covered_by_group(cast, media_url: str):
+    """Name of a group that has just been given this same audio and contains this
+    speaker, else None."""
+    if not media_url or _is_group_cast(cast):
+        return None
+    cid = _norm_uuid(getattr(cast, "uuid", None))
+    cname = str(getattr(cast, "name", "") or "").strip().lower()
+    now = time.time()
+    for gid, (url, ts, gname) in list(_recent_group_plays.items()):
+        if url != media_url or now - ts > _GROUP_COVER_WINDOW_S:
+            continue
+        m = _group_members_cache.get(gid)
+        if m and ((cid and cid in m["ids"]) or (cname and cname in m["names"])):
+            return gname
+    return None
+
+
+def _groups_first(casts: list) -> list:
+    """Stable order with speaker groups first, so a group claims its members
+    before they are reached in any play loop."""
+    return sorted(casts, key=lambda c: 0 if _is_group_cast(c) else 1)
+
+
+def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, prayer_name: str = None, dedupe_groups: bool = True) -> bool:
     """Enhanced play function with better error handling and routing awareness.
 
     B-Belgium-73 (v1.16.3): returns True ONLY if the media was actually handed to
@@ -3614,6 +3708,14 @@ def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, pr
     at every prayer while nothing came out."""
     if shutdown_event.is_set():
         return False
+
+    # v1.16.15: a group containing this speaker is already playing this audio.
+    if dedupe_groups:
+        gname = _covered_by_group(cast, media_url)
+        if gname:
+            log.info(f"🔗 {audio_type or 'audio'} not sent to {cast.name}: already playing "
+                     f"through the speaker group '{gname}' (avoids the on/off restarts)")
+            return False
 
     # Check if this audio type should play on this speaker
     if audio_type and not _should_play_on_speaker(cast.name, audio_type):
@@ -3689,6 +3791,13 @@ def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, pr
 
         log.info("Cast playback started on %s: vol=%.0f%% url=%s audio_type=%s",
                  cast.name, volume * 100, media_url, audio_type or "unknown")
+        # v1.16.15: remember that this group now covers its member speakers.
+        if dedupe_groups and _is_group_cast(cast):
+            try:
+                _refresh_group_members(cast)
+                _recent_group_plays[_norm_uuid(cast.uuid)] = (media_url, time.time(), cast.name)
+            except Exception as e:
+                log.debug(f"group bookkeeping failed for {cast.name}: {e}")
         return True
 
     except Exception as e:
@@ -3714,7 +3823,7 @@ def play_test_pattern():
             try:
                 url = local_media_url(AUDIO["adhan"])
                 vol = _speaker_volume(cast.name)
-                play_on_cast(cast, url, vol, "adhan")
+                play_on_cast(cast, url, vol, "adhan", dedupe_groups=False)
                 time.sleep(8)  # Wait briefly before next speaker
             except Exception as e:
                 log.warning(f"Test pattern failed on {cast.name}: {e}")
@@ -5654,7 +5763,8 @@ def _play_to_targets(media_relpath: str, target: Optional[str] = None, audio_typ
             cast = _cast_by_name(target)
             if cast:
                 targeted = 1
-                if play_on_cast(cast, url, _speaker_volume(cast.name), audio_type, prayer_name):
+                if play_on_cast(cast, url, _speaker_volume(cast.name), audio_type, prayer_name,
+                                dedupe_groups=False):
                     played = 1
                     casts_played = [cast]
             else:
@@ -7711,7 +7821,7 @@ def api_play():
             cast = _cast_by_name(device)
             if cast:
                 if _should_play_on_speaker(cast.name, audio_type):
-                    play_on_cast(cast, url, volume, audio_type)
+                    play_on_cast(cast, url, volume, audio_type, dedupe_groups=False)
                     return jsonify({"ok": True, "device": device})
                 else:
                     return jsonify({"ok": False, "error": f"Speaker {device} routing disabled for {audio_type}"}), 403
