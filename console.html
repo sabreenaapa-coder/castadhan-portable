@@ -1072,6 +1072,7 @@ body.cp-playing .cp-now{display:flex;}
     <div class="modal-tabs">
       <!-- S2 FIX (2026-05-23): added IDs so switchTab() can find and highlight active button -->
       <button id="tab-basic"    class="tab-btn active" onclick="switchTab('basic')">Basic</button>
+      <button id="tab-adhan"    class="tab-btn"        onclick="switchTab('adhan')">🕌 Adhan</button>
       <button id="tab-tv"       class="tab-btn"        onclick="switchTab('tv')">📺 TV Display</button>
       <button id="tab-wakeup"   class="tab-btn"        onclick="switchTab('wakeup')">⏰ Wakeup</button>
       <button id="tab-advanced" class="tab-btn"        onclick="switchTab('advanced')">Advanced</button>
@@ -1315,6 +1316,37 @@ body.cp-playing .cp-now{display:flex;}
     <!-- NEW Wakeup tab (2026-05-23): dedicated controls for morning wakeup —
          enable, time, weekdays-only, audio file picker, per-speaker selection.
          User explicitly requested this as a 5th tab. -->
+    <!-- v1.16.16: choose which adhan recording plays. -->
+    <div id="adhan-tab" class="tab-pane">
+      <div class="settings-grid">
+        <div class="control-group">
+          <h4>🕌 Which adhan plays</h4>
+          <p style="font-size:.9em;color:var(--silver);line-height:1.5;margin:4px 0 12px;">
+            Choose the call to prayer your speakers play. Changes save straight away and
+            apply from the next prayer. Tap ▶ to listen on this phone or computer first
+            (nothing plays on the speakers).
+          </p>
+          <div class="setting-item">
+            <label for="adhan-choice-adhan"><strong>Dhuhr, Asr, Maghrib and Isha</strong></label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="adhan-choice-adhan" onchange="onAdhanChoice('adhan')" style="flex:1;"></select>
+              <button class="control-btn" onclick="previewAdhan('adhan')" title="Listen here">▶</button>
+            </div>
+            <small id="adhan-status-adhan" style="display:block;color:#888;margin-top:4px;font-size:.8em;"></small>
+          </div>
+          <div class="setting-item">
+            <label for="adhan-choice-fajr_adhan"><strong>Fajr</strong></label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <select id="adhan-choice-fajr_adhan" onchange="onAdhanChoice('fajr_adhan')" style="flex:1;"></select>
+              <button class="control-btn" onclick="previewAdhan('fajr_adhan')" title="Listen here">▶</button>
+            </div>
+            <small id="adhan-status-fajr_adhan" style="display:block;color:#888;margin-top:4px;font-size:.8em;"></small>
+          </div>
+          <audio id="adhan-preview" preload="none" style="width:100%;margin-top:8px;display:none;" controls></audio>
+        </div>
+      </div>
+    </div>
+
     <div id="wakeup-tab" class="tab-pane">
       <div class="settings-grid">
         <div class="control-group">
@@ -2649,6 +2681,53 @@ async function onWakeupTabChange() {
       if ($('config-wakeup-weekdays')) $('config-wakeup-weekdays').checked = payload.rules.wakeup_weekdays_only;
     }
   } catch (e) { showToast('Save failed: ' + e.message); }
+}
+
+/* v1.16.16: Adhan tab — pick which recording plays for Dhuhr–Isha and for Fajr. */
+let _adhanOpts = null, _adhanPoll = null;
+function _fmtDur(s) { if (!s) return ''; const m = Math.floor(s / 60), r = s % 60; return ` (${m}:${String(r).padStart(2, '0')})`; }
+async function loadAdhanChoices() {
+  try {
+    const j = await (await fetch('/api/adhan/options')).json();
+    if (!j.ok) return;
+    _adhanOpts = j.options;
+    let busy = false;
+    ['adhan', 'fajr_adhan'].forEach(role => {
+      const sel = $('adhan-choice-' + role), st = $('adhan-status-' + role);
+      if (!sel) return;
+      const cur = j.current[role], pend = (j.pending || {})[role];
+      sel.innerHTML = '';
+      if (cur === 'custom') sel.add(new Option('Your own uploaded recording', 'custom'));
+      j.options.forEach(o => sel.add(new Option(o.title + _fmtDur(o.duration_s) + (o.note ? ' · ' + o.note : ''), o.id)));
+      sel.value = pend || cur;
+      const po = pend && j.options.find(o => o.id === pend);
+      if (po && po.status === 'downloading') { st.textContent = 'Downloading ' + po.title + '… the current adhan keeps playing until it is ready.'; busy = true; }
+      else {
+        const failed = j.options.find(o => o.id === sel.value && String(o.status).startsWith('failed'));
+        st.textContent = failed ? "Couldn't download that one. Check the internet connection and try again." : '';
+      }
+    });
+    clearTimeout(_adhanPoll);
+    if (busy) _adhanPoll = setTimeout(loadAdhanChoices, 3000);
+  } catch (e) { console.error('loadAdhanChoices failed:', e); }
+}
+async function onAdhanChoice(role) {
+  const id = $('adhan-choice-' + role).value;
+  if (id === 'custom') return;
+  try {
+    const r = await fetch('/api/adhan/select', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, id }) });
+    const j = await r.json();
+    if (!j.ok) { showToast(j.error || 'Could not change the adhan'); }
+    else if (j.status === 'downloading') { showToast('Downloading… it switches over by itself when ready'); }
+    else { showToast((role === 'fajr_adhan' ? 'Fajr' : 'Adhan') + ' changed'); }
+  } catch (e) { showToast('Save failed: ' + e.message); }
+  loadAdhanChoices();
+}
+function previewAdhan(role) {
+  const id = $('adhan-choice-' + role).value, a = $('adhan-preview');
+  const o = (_adhanOpts || []).find(x => x.id === id);
+  if (!o || !o.ready) { showToast('That one is not on the unit yet'); return; }
+  a.style.display = 'block'; a.src = '/media/' + o.file; a.play().catch(() => {});
 }
 
 async function onWakeupFileChange() {
@@ -4127,13 +4206,14 @@ function closeSettings() {
 
 function switchTab(tabName) {
   document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
-  const tabMap = {'basic':'tab-basic','tv':'tab-tv','wakeup':'tab-wakeup','advanced':'tab-advanced','speakers':'tab-speakers','volume':'tab-volume','audio':'tab-audio'};
+  const tabMap = {'basic':'tab-basic','adhan':'tab-adhan','tv':'tab-tv','wakeup':'tab-wakeup','advanced':'tab-advanced','speakers':'tab-speakers','volume':'tab-volume','audio':'tab-audio'};
   const tabId = tabMap[tabName];
   if (tabId) $(tabId).classList.add('active');
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
   $(`${tabName}-tab`).classList.add('active');
   if (tabName === 'tv' && typeof populateTvTab === 'function') populateTvTab();
   if (tabName === 'volume' && typeof loadVolumeMixer === 'function') loadVolumeMixer();
+  if (tabName === 'adhan' && typeof loadAdhanChoices === 'function') loadAdhanChoices();
 }
 
 /* ---- TV Display tab: show this box's LAN address so it can be typed into a

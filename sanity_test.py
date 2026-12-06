@@ -1433,6 +1433,23 @@ def L17_tv_and_retry():
       and app.count("dedupe_groups=False") >= 3,
       "groups ordered first; play_on_cast skips covered members; single-speaker plays exempt")
 
+    # v1.16.16: Adhan tab — choose the adhan recording (Rayyan: shorter adhan).
+    t("HIGH", cat, "adhan-choice-wired",
+      '@app.route("/api/adhan/select"' in app and '@app.route("/api/adhan/options"' in app
+      and 'id="adhan-tab"' in html and "onAdhanChoice(" in html
+      and 'AUDIO["fajr_adhan"] if (prayer_name == "Fajr"' in app,
+      "Adhan tab + API exist and the prayer path still reads AUDIO[adhan]/AUDIO[fajr_adhan]")
+    try:
+        short_ok = all(os.path.getsize(os.path.join(SRC_DIR, f)) > 10000
+                       for f in ("audio/adhan_short.mp3", "audio/adhan_short_compatible.mp3"))
+    except Exception:
+        short_ok = False
+    t("HIGH", cat, "adhan-short-in-repo", short_ok or not os.path.isdir(os.path.join(SRC_DIR, ".git")),
+      "units download the short adhan from the repo, so both files must be committed")
+    t("MEDIUM", cat, "adhan-choice-keeps-current-until-ready",
+      "_adhan_pending[role] = opt[\"id\"]" in app and "os.replace(tmp, dst)" in app,
+      "a not-yet-downloaded choice must not switch the adhan until the file is in place")
+
 def L16_portability():
     cat = "L16 portability"
     try: app = src("app.py")

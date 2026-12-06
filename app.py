@@ -7322,6 +7322,145 @@ class _dummy_ctx:
     def __enter__(self): return self
     def __exit__(self, *_): return False
 
+
+# ---------------- v1.16.16: Adhan choices (Settings → 🕌 Adhan tab) ----------------
+# A short menu of adhan recordings. Picking one points AUDIO["adhan"] (Dhuhr to
+# Isha) or AUDIO["fajr_adhan"] at its file, so the playback path is unchanged.
+# Releases don't ship audio (the updater carries audio/ over from the previous
+# install), so an option that isn't on the unit yet is fetched once from the
+# repo into audio/, where it then survives every update. First slice of
+# deploy/AUDIO-LIBRARY-DESIGN.md Phase 3 (the adhan/Fajr picker ships first).
+_ADHAN_RAW_BASE = "https://raw.githubusercontent.com/sabreenaapa-coder/castadhan-portable/main/"
+ADHAN_OPTIONS = [
+    {"id": "standard", "title": "Standard adhan", "file": "audio/adhan.mp3"},
+    {"id": "standard_fajr", "title": "Fajr adhan", "file": "audio/fajr_adhan.mp3",
+     "note": "Includes the Fajr line"},
+    {"id": "short", "title": "Short adhan", "file": "audio/adhan_short.mp3",
+     "download": True},
+]
+_ADHAN_ROLES = ("adhan", "fajr_adhan")
+_adhan_downloads = {}          # option id -> "downloading" | "failed: <why>"
+_adhan_pending = {}            # role -> option id waiting for its download
+_adhan_lock = threading.Lock()
+
+
+def _adhan_option(option_id):
+    return next((o for o in ADHAN_OPTIONS if o["id"] == option_id), None)
+
+
+def _adhan_option_ready(opt) -> bool:
+    try:
+        return os.path.getsize(os.path.join(ROOT, opt["file"])) > 10000
+    except OSError:
+        return False
+
+
+def _adhan_current_choice(role):
+    """Which option a role is using now, or 'custom' for an uploaded file."""
+    cur = AUDIO.get(role) or ("audio/adhan.mp3" if role == "adhan" else None)
+    if role == "fajr_adhan" and not cur:
+        cur = AUDIO.get("adhan")       # no Fajr recording set: Fajr uses the main one
+    for o in ADHAN_OPTIONS:
+        if o["file"] == cur:
+            return o["id"]
+    return "custom"
+
+
+def _apply_adhan_choice(role, opt):
+    with _state_lock:
+        AUDIO[role] = opt["file"]
+    _save_config_yaml(CFG)
+    log.info(f"🕌 Adhan choice: {role} now uses '{opt['title']}' ({opt['file']})")
+
+
+def _download_adhan_option(opt):
+    """Fetch an option's file (+ its _compatible twin) into audio/. Atomic:
+    .tmp → size check → os.replace. Then applies it to any role waiting on it."""
+    try:
+        files = [opt["file"], opt["file"].replace(".mp3", "_compatible.mp3")]
+        for rel in files:
+            dst = os.path.join(ROOT, rel)
+            tmp = dst + ".tmp"
+            req = urllib.request.Request(_ADHAN_RAW_BASE + quote(rel),
+                                         headers={"User-Agent": "castadhan"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
+                if resp.status != 200:
+                    raise IOError(f"HTTP {resp.status}")
+                shutil.copyfileobj(resp, f, 8192)
+            if os.path.getsize(tmp) < 10000:
+                raise IOError(f"{rel} came back too small")
+            os.replace(tmp, dst)
+        log.info(f"🕌 Downloaded adhan option '{opt['title']}'")
+        with _adhan_lock:
+            _adhan_downloads.pop(opt["id"], None)
+            waiting = [r for r, oid in _adhan_pending.items() if oid == opt["id"]]
+            for r in waiting:
+                _adhan_pending.pop(r, None)
+        for r in waiting:
+            _apply_adhan_choice(r, opt)
+    except Exception as e:
+        log.warning(f"🕌 Could not download adhan option '{opt['title']}': {e}")
+        for rel in (opt["file"], opt["file"].replace(".mp3", "_compatible.mp3")):
+            try:
+                os.remove(os.path.join(ROOT, rel) + ".tmp")
+            except OSError:
+                pass
+        with _adhan_lock:
+            _adhan_downloads[opt["id"]] = f"failed: {e}"
+            for r in [r for r, oid in _adhan_pending.items() if oid == opt["id"]]:
+                _adhan_pending.pop(r, None)
+
+
+@app.route("/api/adhan/options", methods=["GET"])
+def api_adhan_options():
+    out = []
+    for o in ADHAN_OPTIONS:
+        ready = _adhan_option_ready(o)
+        dur = None
+        if ready:
+            try:
+                dur = round(_audio_duration_seconds(o["file"]))
+            except Exception:
+                dur = None
+        with _adhan_lock:
+            dl = _adhan_downloads.get(o["id"])
+        out.append({"id": o["id"], "title": o["title"], "note": o.get("note", ""), "file": o["file"],
+                    "ready": ready, "duration_s": dur,
+                    "status": "ready" if ready else (dl or "not downloaded")})
+    with _adhan_lock:
+        pending = dict(_adhan_pending)
+    return jsonify({"ok": True, "options": out,
+                    "current": {r: _adhan_current_choice(r) for r in _ADHAN_ROLES},
+                    "pending": pending})
+
+
+@app.route("/api/adhan/select", methods=["POST"])
+def api_adhan_select():
+    data = request.get_json(silent=True) or {}
+    role, option_id = data.get("role"), data.get("id")
+    if role not in _ADHAN_ROLES:
+        return jsonify({"ok": False, "error": "role must be 'adhan' or 'fajr_adhan'"}), 400
+    opt = _adhan_option(option_id)
+    if not opt:
+        return jsonify({"ok": False, "error": f"unknown adhan option {option_id!r}"}), 400
+    if _adhan_option_ready(opt):
+        with _adhan_lock:
+            _adhan_pending.pop(role, None)
+        _apply_adhan_choice(role, opt)
+        return jsonify({"ok": True, "status": "ready", "current": opt["id"]})
+    if not opt.get("download"):
+        return jsonify({"ok": False, "error": f"{opt['title']} is missing from this unit"}), 409
+    # Not on the unit yet: keep playing the current adhan until the download lands.
+    with _adhan_lock:
+        _adhan_pending[role] = opt["id"]
+        start = _adhan_downloads.get(opt["id"]) != "downloading"
+        if start:
+            _adhan_downloads[opt["id"]] = "downloading"
+    if start:
+        threading.Thread(target=_download_adhan_option, args=(opt,),
+                         name="adhan_option_download", daemon=True).start()
+    return jsonify({"ok": True, "status": "downloading", "current": _adhan_current_choice(role)})
+
 @app.route("/api/audio/files", methods=["GET"])
 def api_list_audio_files():
     """NEW (2026-05-23): List all .mp3 files in the audio/ folder for the
