@@ -1450,6 +1450,52 @@ def L17_tv_and_retry():
       "_adhan_pending[role] = opt[\"id\"]" in app and "os.replace(tmp, dst)" in app,
       "a not-yet-downloaded choice must not switch the adhan until the file is in place")
 
+    # v1.16.17: a speaker group that contains a TV is never cast to; a group led
+    # by a Nest Hub / smart display still is (Rayyan's "whole house").
+    try:
+        import ast, types as _ty
+        tree = ast.parse(app)
+        want = {"_norm_uuid", "_is_group_cast", "_remember_tv", "_group_tv_members"}
+        ns = {"_group_members_cache": {}, "_tv_devices": {"ids": set(), "names": set()},
+              "_refresh_group_members": lambda c: None}
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name in want:
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+        G = lambda name, u: _ty.SimpleNamespace(name=name, uuid=u,
+                                                cast_info=_ty.SimpleNamespace(cast_type="group", port=32100))
+        ns["_remember_tv"]('65" Neo QLED', "aa-11", "Unknown model name")
+        ns["_remember_tv"]("Living Room Display", "bb-22", "Google Nest Hub")
+        ns["_group_members_cache"]["g1"] = {"ids": {"aa11", "cc33"}, "names": {'65" neo qled', "office"}, "name": "tvgroup"}
+        ns["_group_members_cache"]["g2"] = {"ids": {"bb22"}, "names": {"living room display"}, "name": "whole house"}
+        spk = _ty.SimpleNamespace(name="Office", uuid="cc-33", cast_info=_ty.SimpleNamespace(cast_type="audio", port=8009))
+        ok = (ns["_group_tv_members"](G("tvgroup", "g-1")) == ['65" neo qled']
+              and ns["_group_tv_members"](G("whole house", "g-2")) == []
+              and ns["_group_tv_members"](spk) == [])
+        t("CRITICAL", cat, "group-with-tv-never-cast", ok and "tvs = _group_tv_members(cast)" in app,
+          "a group containing a TV must be skipped; a Nest Hub-led group must still play")
+    except Exception as e:
+        err("CRITICAL", cat, "group-with-tv-never-cast", e)
+
+    # v1.16.17: a reboot with no internet must not silence the day (High Point 7 Dec).
+    t("CRITICAL", cat, "offline-boot-still-schedules",
+      "_load_last_times()" in app and "_save_last_times(target_date, filtered_times)" in app
+      and 'id="schedule_retry"' in app and "finally:" in app,
+      "saved prayer times used when offline, retry every 5 min, safety-net jobs always registered")
+    t("HIGH", cat, "scheduler-misfire-grace",
+      '"misfire_grace_time": 120' in app and "misfire_grace_time=6 * 3600" in app,
+      "late-firing jobs (clock step, busy pool) must run late, not be silently dropped")
+    t("CRITICAL", cat, "prayer-calendar-offline",
+      "def refresh_prayer_calendar" in app and "cal = _calendar_times_for(target_date)" in app
+      and "/v1/calendar/" in app and "schedule_prayer_calendar_refresh" in app,
+      "two months of prayer times saved on the unit and used when the internet is down")
+    t("CRITICAL", cat, "clock-self-correction",
+      "def _clock_watch_loop" in app and "_start_clock_watch()" in app
+      and "/run/systemd/timesync/synchronized" in app and "refresh_daily()" in app,
+      "re-schedule when the clock is confirmed or jumps (Pi 3 has no battery clock)")
+    t("HIGH", cat, "prayer-date-in-unit-timezone",
+      'target_date.strftime("%s")' not in app,
+      "the daily lookup must ask for the unit's own date, not the Pi's London date")
+
 def L16_portability():
     cat = "L16 portability"
     try: app = src("app.py")

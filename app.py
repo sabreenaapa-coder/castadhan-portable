@@ -768,6 +768,40 @@ def now_local():
 
 # ---------------- Circuit Breaker Cache ----------------
 _last_successful_times = {"date": None, "times": None}
+
+# v1.16.17: the last good prayer-time table is also kept on disk, so a unit that
+# reboots with no internet (power cut → router and Tailscale DNS still coming
+# up) schedules from yesterday's times (a minute or two out) instead of
+# scheduling nothing. High Point, 7 Dec 2026: a reboot with DNS down left the
+# whole day silent. Keyed by location so a moved unit never reuses old times.
+_LAST_TIMES_FILE = os.path.join(
+    "/var/lib/castadhan" if os.path.isdir("/var/lib/castadhan") else os.path.dirname(os.path.abspath(__file__)),
+    "last_prayer_times.json")
+_times_from_fallback = False   # set when today's schedule came from cached times
+
+
+def _save_last_times(target_date, times):
+    try:
+        tmp = _LAST_TIMES_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"date": target_date.isoformat(), "times": times,
+                       "lat": CFG["app"]["location"].get("latitude"),
+                       "lon": CFG["app"]["location"].get("longitude")}, f)
+        os.replace(tmp, _LAST_TIMES_FILE)
+    except Exception as e:
+        log.warning(f"Could not save last prayer times: {e}")
+
+
+def _load_last_times():
+    try:
+        with open(_LAST_TIMES_FILE) as f:
+            d = json.load(f)
+        loc = CFG["app"]["location"]
+        if d.get("lat") != loc.get("latitude") or d.get("lon") != loc.get("longitude"):
+            return None
+        return {"date": date.fromisoformat(d["date"]), "times": d["times"]}
+    except Exception:
+        return None
 _last_successful_hijri = {"date": None, "hijri": None}
 _last_successful_sunrise_sunset = {"date": None, "data": None}
 
@@ -1805,7 +1839,9 @@ def health():
         "uptime_seconds": (datetime.now(utc) - STARTUP_TIME).total_seconds(),
         "persistent_twilight": _twilight_cache["persistent_twilight_active"],
         "high_latitude_method": _twilight_cache["high_latitude_method"],
-        "scheduler_running": _scheduler_started
+        "scheduler_running": _scheduler_started,
+        "clock": dict(_clock_state),
+        "prayer_calendar_days": _calendar_days_left(),
     })
 
 @app.route("/metrics")
@@ -1896,8 +1932,11 @@ def _avahi_browse_cast_devices(timeout_s: float = 4.0):
                 aport = int(parts[8])
             except (ValueError, IndexError):
                 aport = None
+            mid = _re.search(r'"id=([0-9a-fA-F-]+)"', txt)
+            mmd = _re.search(r'"md=([^"]+)"', txt)
             out.append({"name": friendly, "ip": ip,
-                        "ca": int(mca.group(1)) if mca else None, "port": aport})
+                        "ca": int(mca.group(1)) if mca else None, "port": aport,
+                        "id": mid.group(1) if mid else None, "md": mmd.group(1) if mmd else None})
         return out
     except Exception as e:
         log.debug(f"avahi-browse helper failed (non-fatal): {e}")
@@ -2007,6 +2046,24 @@ def _save_video_devices(d: dict) -> None:
         os.replace(tmp, _VIDEO_DEVICES_FILE)
     except Exception as e:
         log.warning(f"Could not save video_devices.json: {e}")
+
+
+# v1.16.17: TVs seen on the network, so a speaker GROUP that contains one can be
+# refused (the group is one cast target; the TV filter alone can't see inside
+# it). Nest Hubs / smart displays are screens to the filter above but are NOT
+# counted here: they are the leader of many families' groups (Rayyan's
+# "whole house" = his bedroom Nest Hub) and refusing those would silence them.
+_tv_devices = {"ids": set(), "names": set()}
+
+
+def _remember_tv(name, uuid=None, model=None) -> None:
+    words = f"{name or ''} {model or ''}".lower()
+    if "hub" in words or "display" in words:
+        return
+    if uuid:
+        _tv_devices["ids"].add(str(uuid).replace("-", "").strip().lower())
+    if name:
+        _tv_devices["names"].add(str(name).strip().lower())
 
 
 def _note_video_device(name, host, why, video_map: dict) -> None:
@@ -2281,6 +2338,7 @@ def discover_casts():
                 _ca = _mdns_capabilities(info, browser.zc)
                 if _looks_like_video_device(name, info.model_name, info.cast_type, _ca, info.port):
                     _note_video_device(name, info.host, f"model={info.model_name!r} ca={_ca}", video_map)
+                    _remember_tv(name, uuid, info.model_name)
                     continue
                 if _ca is not None or info.cast_type in ("audio", "group"):
                     confirmed_ok.add(name)   # a hard signal says: speaker/group, not a screen
@@ -2310,6 +2368,7 @@ def discover_casts():
                 if block_video and _looks_like_video_device(
                         aname, None, None, entry.get("ca"), entry.get("port")):
                     _note_video_device(aname, aip, f"avahi ca={entry.get('ca')}", video_map)
+                    _remember_tv(aname, entry.get("id"), entry.get("md"))
                     continue
                 if block_video and entry.get("ca") is not None:
                     confirmed_ok.add(aname)
@@ -3693,6 +3752,21 @@ def _covered_by_group(cast, media_url: str):
     return None
 
 
+def _group_tv_members(cast) -> list:
+    """Names of TVs inside this speaker group (empty if none, or not a group)."""
+    if not _is_group_cast(cast):
+        return []
+    gid = _norm_uuid(getattr(cast, "uuid", None))
+    if gid not in _group_members_cache:
+        _refresh_group_members(cast)
+    m = _group_members_cache.get(gid)
+    if not m:
+        return []
+    tv_ids, tv_names = _tv_devices["ids"], _tv_devices["names"]
+    return sorted(n for n in m["names"] if n in tv_names) or \
+        (["a TV"] if any(i in tv_ids for i in m["ids"]) else [])
+
+
 def _groups_first(casts: list) -> list:
     """Stable order with speaker groups first, so a group claims its members
     before they are reached in any play loop."""
@@ -3715,6 +3789,17 @@ def play_on_cast(cast, media_url: str, volume: float, audio_type: str = None, pr
         if gname:
             log.info(f"🔗 {audio_type or 'audio'} not sent to {cast.name}: already playing "
                      f"through the speaker group '{gname}' (avoids the on/off restarts)")
+            return False
+
+    # v1.16.17: never cast to a TV, including a TV hidden inside a speaker group.
+    # The group is skipped; its other speakers still play on their own if they
+    # are switched on in CastAdhan.
+    if not _video_devices_allowed():
+        tvs = _group_tv_members(cast)
+        if tvs:
+            log.warning(f"📺 {audio_type or 'audio'} not sent to speaker group '{cast.name}': it "
+                        f"contains a TV ({', '.join(tvs)}). CastAdhan never casts to TVs; the "
+                        f"group's other speakers play on their own if switched on.")
             return False
 
     # Check if this audio type should play on this speaker
@@ -4271,7 +4356,10 @@ def fetch_prayer_times(target_date: date) -> dict:
 
     try:
         # Use coordinate-based API for better accuracy
-        timestamp = int(target_date.strftime("%s")) if hasattr(target_date, 'strftime') else int(time.mktime(target_date.timetuple()))
+        # v1.16.17: noon on the target date IN THE UNIT'S TIMEZONE. strftime("%s")
+        # used the Pi's system zone (Europe/London on every image), so a US unit
+        # asked for 19:00 the previous evening and got yesterday's times.
+        timestamp = int(safe_localize(datetime(target_date.year, target_date.month, target_date.day, 12, 0)).timestamp())
         url = f"https://api.aladhan.com/v1/timings/{timestamp}"
 
         method_id = ALADHAN_METHOD_MAP.get(METHOD.upper(), 2)
@@ -4303,6 +4391,7 @@ def fetch_prayer_times(target_date: date) -> dict:
         
         # Update circuit breaker cache
         _last_successful_times = {"date": target_date, "times": filtered_times}
+        _save_last_times(target_date, filtered_times)
         
         return filtered_times
 
@@ -4324,10 +4413,27 @@ def fetch_prayer_times(target_date: date) -> dict:
             filtered_times = apply_high_latitude_overrides(raw_times, target_date)
             
             _last_successful_times = {"date": target_date, "times": filtered_times}
+            _save_last_times(target_date, filtered_times)
             return filtered_times
             
         except Exception as e2:
             log.error(f"Fallback prayer API also failed: {e2}")
+            # v1.16.17: the saved two-month calendar holds the exact times.
+            try:
+                cal = _calendar_times_for(target_date)
+            except Exception as e3:
+                cal = None
+                log.warning(f"Saved prayer calendar unusable: {e3}")
+            if cal:
+                log.warning(f"📅 No internet — using saved prayer calendar for {target_date}")
+                return cal
+            global _times_from_fallback
+            _times_from_fallback = True
+            if not _last_successful_times["times"]:
+                disk = _load_last_times()       # v1.16.17: survives a reboot
+                if disk:
+                    _last_successful_times = disk
+                    log.warning(f"Using saved prayer times from {disk['date']} (no internet)")
             
             # Circuit breaker: return last known good times if available
             if _last_successful_times["times"] and _last_successful_times["date"] == target_date:
@@ -4339,6 +4445,102 @@ def fetch_prayer_times(target_date: date) -> dict:
             else:
                 # No cache available, re-raise
                 raise
+
+# ---------------- v1.16.17: two months of prayer times kept on the unit ----------------
+# Aladhan's calendar endpoint returns a whole month per request. This month and
+# next are downloaded at startup and weekly, and saved to disk, so a unit whose
+# internet is down (or comes up slowly after a power cut) still has the exact
+# times for up to ~2 months. Raw times are stored; high-latitude overrides are
+# applied at use, exactly as for a live fetch. Keyed by location/method/school.
+_CALENDAR_FILE = os.path.join(os.path.dirname(_LAST_TIMES_FILE), "prayer_calendar.json")
+_calendar_lock = threading.Lock()
+
+
+def _calendar_key() -> dict:
+    return {"lat": LATITUDE, "lon": LONGITUDE,
+            "method": ALADHAN_METHOD_MAP.get(METHOD.upper(), 2),
+            "school": ALADHAN_SCHOOL_MAP.get((RULES.get('madhab') or 'shafii').upper(), 0),
+            "tz": TZ}
+
+
+def _load_calendar() -> dict:
+    try:
+        with open(_CALENDAR_FILE) as f:
+            d = json.load(f)
+        if d.get("key") == _calendar_key():
+            return d.get("days") or {}
+    except Exception:
+        pass
+    return {}
+
+
+def refresh_prayer_calendar() -> int:
+    """Download this month + next into prayer_calendar.json. Returns days saved
+    (0 on failure — the existing file is kept)."""
+    key = _calendar_key()
+    today = now_local().date()
+    months = [(today.year, today.month)]
+    months.append((today.year + (today.month == 12), today.month % 12 + 1))
+    days = {}
+    try:
+        for y, m in months:
+            r = requests.get(f"https://api.aladhan.com/v1/calendar/{y}/{m}",
+                             params={"latitude": key["lat"], "longitude": key["lon"],
+                                     "method": key["method"], "school": key["school"],
+                                     "timezone": key["tz"]},
+                             timeout=REQUEST_TIMEOUT)
+            r.raise_for_status()
+            data = r.json()
+            if data.get("code") != 200:
+                raise RuntimeError(f"calendar non-200 payload for {y}-{m:02d}")
+            for day in data["data"]:
+                dd, mm, yy = day["date"]["gregorian"]["date"].split("-")
+                days[f"{yy}-{mm}-{dd}"] = {k: str(v).split(" ")[0] for k, v in day["timings"].items()}
+    except Exception as e:
+        log.warning(f"Prayer calendar download failed (keeping saved copy): {e}")
+        return 0
+    with _calendar_lock:
+        old = _load_calendar()
+        keep = {k: v for k, v in old.items() if k >= (today - timedelta(days=3)).isoformat()}
+        keep.update(days)
+        try:
+            tmp = _CALENDAR_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"key": key, "saved": now_local().isoformat(), "days": keep}, f)
+            os.replace(tmp, _CALENDAR_FILE)
+        except Exception as e:
+            log.warning(f"Could not save prayer calendar: {e}")
+            return 0
+    last = max(keep) if keep else "?"
+    log.info(f"📅 Prayer calendar saved: {len(keep)} days, covers up to {last}")
+    return len(keep)
+
+
+def _calendar_times_for(target_date: date):
+    with _calendar_lock:
+        raw = _load_calendar().get(target_date.isoformat())
+    if not raw:
+        return None
+    return apply_high_latitude_overrides(dict(raw), target_date)
+
+
+def _calendar_days_left() -> int:
+    with _calendar_lock:
+        days = _load_calendar()
+    today = now_local().date().isoformat()
+    return sum(1 for k in days if k >= today)
+
+
+def schedule_prayer_calendar_refresh():
+    try:
+        if "prayer_calendar_refresh" not in [j.id for j in sched.get_jobs()]:
+            sched.add_job(refresh_prayer_calendar, CronTrigger(day_of_week="mon", hour=4, minute=20),
+                          id="prayer_calendar_refresh", misfire_grace_time=24 * 3600,
+                          replace_existing=True)
+            log.info("Scheduled weekly prayer calendar refresh (Mon 04:20)")
+    except Exception as e:
+        log.error(f"Error scheduling prayer calendar refresh: {e}")
+
 
 def get_times_for(d: date) -> dict:
     """Get prayer times for specific date with caching"""
@@ -4736,7 +4938,10 @@ def should_play_takbeerat_after_adhan(prayer_name: Optional[str], when: Optional
     return False
 
 # ---------------- Enhanced Scheduler ----------------
-sched = BackgroundScheduler(timezone=LOCAL_TZ)
+# v1.16.17: a job that fires a little late (busy pool, brief stall, clock step)
+# still runs. APScheduler's default grace is 1 second, after which the job is
+# silently dropped — an adhan two minutes late beats no adhan.
+sched = BackgroundScheduler(timezone=LOCAL_TZ, job_defaults={"misfire_grace_time": 120, "coalesce": True})
 _scheduler_started = False
 
 def schedule_midnight_refresh():
@@ -4747,7 +4952,11 @@ def schedule_midnight_refresh():
         # Check if job already exists
         existing = [job.id for job in sched.get_jobs()]
         if 'refresh_daily' not in existing:
-            sched.add_job(refresh_daily, DateTrigger(run_date=tomorrow), id="refresh_daily")
+            # v1.16.17: run late rather than never. APScheduler's default 1 s
+            # grace dropped this job outright when the clock jumped / the pool
+            # was busy, and nothing re-added it → every later day silent.
+            sched.add_job(refresh_daily, DateTrigger(run_date=tomorrow), id="refresh_daily",
+                          misfire_grace_time=6 * 3600, coalesce=True, replace_existing=True)
             log.info("Scheduled daily refresh @ %s", tomorrow)
     except Exception as e:
         log.error(f"Error scheduling midnight refresh: {e}")
@@ -4944,6 +5153,95 @@ def _watchdog_health_loop():
         except Exception as e:
             log.error(f"Watchdog loop error: {e}")
         shutdown_event.wait(_WATCHDOG_PING_INTERVAL_SEC)
+
+
+# ---------------- v1.16.17: clock self-correction ----------------
+# A Pi 3 has no battery clock. After a power cut it boots with the last time it
+# saved (often hours behind) and corrects itself from the internet a minute or
+# two later. Anything scheduled in between used the wrong time (High Point,
+# 7 Dec 2026: started 2½ h behind, the whole day went silent). This loop
+# re-schedules the day when the clock is first confirmed by the internet, or
+# jumps, and flags a clock that is earlier than the last thing this unit played.
+_CLOCK_JUMP_S = 60
+_clock_state = {"synced": None, "behind_last_play": False, "last_jump_s": 0.0, "last_jump_at": None}
+_clock_resched_lock = threading.Lock()
+
+
+def _ntp_synced():
+    """True/False from systemd-timesyncd; None where it isn't in use (dev Macs)."""
+    if not os.path.isdir("/run/systemd/timesync"):
+        return None
+    return os.path.exists("/run/systemd/timesync/synchronized")
+
+
+def _last_play_utc():
+    """Time of the most recent entry in play history (UTC datetime) or None."""
+    try:
+        with open(_PLAY_HISTORY_FILE, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            lines = [l for l in f.read().decode(errors="ignore").splitlines() if l.strip()]
+        for line in reversed(lines):
+            try:
+                ts = json.loads(line).get("ts_utc")
+                if ts:
+                    return datetime.fromisoformat(ts)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def _clock_reschedule(why: str) -> None:
+    if not _clock_resched_lock.acquire(blocking=False):
+        return
+    try:
+        log.warning(f"🕰️ {why} — re-scheduling today's prayers with the corrected time")
+        refresh_daily()
+    except Exception as e:
+        log.error(f"Clock re-schedule failed: {e}")
+    finally:
+        _clock_resched_lock.release()
+
+
+def _clock_watch_loop():
+    synced = _ntp_synced()
+    _clock_state["synced"] = synced
+    last = _last_play_utc()
+    if last and datetime.now(utc) < last - timedelta(minutes=5):
+        _clock_state["behind_last_play"] = True
+        log.warning(f"🕰️ Clock reads {datetime.now(utc):%Y-%m-%d %H:%M} UTC, earlier than the last "
+                    f"play ({last:%Y-%m-%d %H:%M} UTC): the clock is behind. Will re-schedule once it's corrected.")
+    if synced is False:
+        log.warning("🕰️ Clock not yet confirmed by the internet; today's schedule will be redone once it is.")
+    prev_wall, prev_mono = time.time(), time.monotonic()
+    while not shutdown_event.wait(30):
+        try:
+            wall, mono = time.time(), time.monotonic()
+            drift = (wall - prev_wall) - (mono - prev_mono)
+            prev_wall, prev_mono = wall, mono
+            now_synced = _ntp_synced()
+            jumped = abs(drift) > _CLOCK_JUMP_S
+            became_synced = (synced is False and now_synced is True)
+            synced = now_synced
+            _clock_state["synced"] = now_synced
+            if jumped:
+                _clock_state["last_jump_s"] = round(drift)
+                _clock_state["last_jump_at"] = datetime.now(utc).isoformat()
+            if _clock_state["behind_last_play"] and last and datetime.now(utc) >= last:
+                _clock_state["behind_last_play"] = False
+            if jumped or became_synced:
+                why = (f"Clock jumped {'forward' if drift > 0 else 'back'} {abs(drift) / 60:.0f} min"
+                       if jumped else "Clock confirmed by the internet")
+                threading.Thread(target=_clock_reschedule, args=(why,), daemon=True,
+                                 name="clock_reschedule").start()
+        except Exception as e:
+            log.debug(f"clock watch error: {e}")
+
+
+def _start_clock_watch():
+    threading.Thread(target=_clock_watch_loop, daemon=True, name="clock_watch").start()
 
 
 def _start_watchdog_loop():
@@ -5289,6 +5587,9 @@ def refresh_daily():
         _hijri_cache.clear()  # Clear Hijri cache for new day
         schedule_today()
         schedule_midnight_refresh()
+        # v1.16.17: top the saved calendar up when it runs short (or after a move).
+        if _calendar_days_left() < 21:
+            threading.Thread(target=refresh_prayer_calendar, daemon=True, name="prayer_calendar").start()
     except Exception as e:
         log.error(f"Error during daily refresh: {e}")
 
@@ -5297,12 +5598,14 @@ def schedule_today():
     if shutdown_event.is_set():
         return
 
+    global _times_from_fallback
+    _times_from_fallback = False
     try:
         # Only remove prayer-related jobs, not infrastructure
         jobs_to_remove = []
         for job in sched.get_jobs():
             # Keep infrastructure jobs
-            if job.id in ['cast_rediscovery', 'dst_protection_refresh', 'health_check', 'twilight_scan', 'refresh_daily', 'daily_summary']:
+            if job.id in ['cast_rediscovery', 'dst_protection_refresh', 'health_check', 'twilight_scan', 'refresh_daily', 'daily_summary', 'prayer_calendar_refresh']:
                 continue
             jobs_to_remove.append(job.id)
         
@@ -5568,6 +5871,25 @@ def schedule_today():
     except Exception as e:
         log.error(f"Error scheduling today's activities: {e}")
         log.error(traceback.format_exc())
+        _times_from_fallback = True
+    finally:
+        # v1.16.17: whatever happened above, keep the safety-net jobs alive and,
+        # if today's times couldn't be fetched, try again shortly. Before this a
+        # failed fetch at boot returned before any of these were registered.
+        for fn in (schedule_cast_rediscovery, schedule_dst_protection, schedule_health_check,
+                   schedule_twilight_scan, schedule_midnight_refresh, schedule_prayer_calendar_refresh):
+            try:
+                fn()
+            except Exception as e2:
+                log.error(f"{fn.__name__} failed: {e2}")
+        if _times_from_fallback and not shutdown_event.is_set():
+            try:
+                retry_at = now_local() + timedelta(minutes=5)
+                sched.add_job(refresh_daily, DateTrigger(run_date=retry_at), id="schedule_retry",
+                              replace_existing=True, misfire_grace_time=3600, coalesce=True)
+                log.warning(f"Prayer times not fetched live; retrying the schedule at {retry_at.strftime('%H:%M')}")
+            except Exception as e3:
+                log.error(f"Could not schedule retry: {e3}")
 
 
 def _compute_custom_audio_run_time(entry: dict, prayer_times: dict, target_date: date) -> Optional[datetime]:
@@ -8211,6 +8533,14 @@ def ensure_initialized():
         _start_watchdog_loop()
     except Exception as e:
         log.error(f"Could not start watchdog loop: {e}")
+
+    # v1.16.17: clock self-correction + two-month prayer calendar (background,
+    # never blocks startup — a slow link must not delay anything).
+    try:
+        _start_clock_watch()
+        threading.Thread(target=refresh_prayer_calendar, daemon=True, name="prayer_calendar").start()
+    except Exception as e:
+        log.error(f"Could not start clock watch / prayer calendar: {e}")
 
     # v1.9.8: kick off the scheduled_audio (Quran Programs) download worker
     # before the scheduler starts, so any enabled-but-not-yet-downloaded
