@@ -195,7 +195,9 @@ DEFAULT_CONFIG = {
         # happen, the result is correct. Filter for excluding displays/hubs
         # is sufficient on its own — see B-Belgium-1 (Dutch "Huiskamer").
         'include_if_name_contains': '',
-        'exclude_if_name_contains_any': ['display', 'hub', 'nest hub'],
+        # v1.16.18: was ['display', 'hub', 'nest hub'] — Nest Hubs now play.
+        # Existing units have the old list saved; _migrate_allow_hubs() clears it once.
+        'exclude_if_name_contains_any': [],
         # v1.16.12: TVs / screens are never cast to (owner ask, all units). Set
         # true only for a house that genuinely wants the adhan on a TV.
         'allow_video_devices': False,
@@ -1966,8 +1968,16 @@ _VIDEO_NAME_RE = _re_video.compile(
     r"google tv|android tv|fire tv|smart tv|projector)\b", _re_video.IGNORECASE)
 # v1.16.13: "_v2" — v1.16.12's video_devices.json could hold a speaker GROUP's
 # name (IP-keyed blocking); it is discarded on first load, never trusted.
-_VIDEO_DEVICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices_v2.json")
+# v1.16.18: "_v3" — v2 files list Nest Hubs as screens; discarded on first load.
+_VIDEO_DEVICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices_v3.json")
 _VIDEO_DEVICES_FILE_V1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices.json")
+_VIDEO_DEVICES_FILE_V2 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "video_devices_v2.json")
+
+# v1.16.18: Google Nest Hubs and other Cast smart displays have a proper speaker
+# and play like any speaker (owner ask, Dec 2026). They report a screen (the ca
+# VIDEO_OUT bit) just like a TV, so they are recognised by MODEL and let through
+# before that bit is looked at. Real TVs and Chromecasts stay blocked.
+_SMART_DISPLAY_RE = _re_video.compile(r"(nest hub|home hub|smart display|link view)", _re_video.IGNORECASE)
 _video_logged = set()   # log each excluded screen once per process, not every cycle
 
 
@@ -1982,6 +1992,8 @@ def _looks_like_video_device(name=None, model=None, cast_type=None, ca=None, por
     """True if a Cast device is a TV / screen. Speaker groups never are."""
     if cast_type == "group" or (port is not None and int(port) != 8009):
         return False
+    if model and _SMART_DISPLAY_RE.search(str(model)):
+        return False          # v1.16.18: Nest Hub / smart display = a speaker
     # Hard signals decide on their own, so a speaker merely NAMED "TV room
     # speaker" (ca without the video bit, or a known audio model) still plays.
     if ca is not None:
@@ -2026,6 +2038,9 @@ def _load_video_devices() -> dict:
         if os.path.exists(_VIDEO_DEVICES_FILE_V1):
             os.remove(_VIDEO_DEVICES_FILE_V1)
             log.info("Discarded v1.16.12 video_devices.json (could block speaker groups)")
+        if os.path.exists(_VIDEO_DEVICES_FILE_V2):
+            os.remove(_VIDEO_DEVICES_FILE_V2)
+            log.info("Discarded video_devices_v2.json (listed Nest Hubs as screens)")
     except Exception as e:
         log.debug(f"Could not remove old video_devices.json: {e}")
     try:
@@ -2366,7 +2381,7 @@ def discover_casts():
             for entry in avahi_seen:
                 aname, aip = entry["name"], entry["ip"]
                 if block_video and _looks_like_video_device(
-                        aname, None, None, entry.get("ca"), entry.get("port")):
+                        aname, entry.get("md"), None, entry.get("ca"), entry.get("port")):
                     _note_video_device(aname, aip, f"avahi ca={entry.get('ca')}", video_map)
                     _remember_tv(aname, entry.get("id"), entry.get("md"))
                     continue
@@ -3129,6 +3144,26 @@ def _reschedule_one_custom_audio(audio_id: str):
             log.info(f"Rescheduled {entry.get('name', audio_id)} @ {fire_dt:%H:%M:%S}")
     except Exception as e:
         log.error(f"_reschedule_one_custom_audio({audio_id}): {e}")
+
+
+_OLD_HUB_EXCLUDES = {"display", "hub", "nest hub"}
+
+
+def _migrate_allow_hubs():
+    """v1.16.18, runs once per unit: take the old 'display'/'hub'/'nest hub'
+    words out of speakers.exclude_if_name_contains_any so Nest Hubs play. Any
+    other words an owner added are kept. Marker: speakers.hubs_allowed."""
+    if SPK.get("hubs_allowed"):
+        return
+    before = list(SPK.get("exclude_if_name_contains_any") or [])
+    after = [w for w in before if str(w).strip().lower() not in _OLD_HUB_EXCLUDES]
+    with _state_lock:
+        SPK["exclude_if_name_contains_any"] = after
+        SPK["hubs_allowed"] = True
+    _save_config_yaml(CFG)
+    if before != after:
+        log.info(f"🖥️ Nest Hubs and smart displays now play (removed {sorted(set(before) - set(after))} "
+                 f"from the speaker exclusion list)")
 
 
 def _migrate_kahf_to_scheduled_audio():
@@ -8556,6 +8591,10 @@ def ensure_initialized():
         _migrate_kahf_to_scheduled_audio()
     except Exception as e:
         log.error(f"Kahf migration error: {e}")
+    try:
+        _migrate_allow_hubs()     # v1.16.18 — before the first discovery
+    except Exception as e:
+        log.error(f"Hub migration error: {e}")
 
     # Set up scheduler (only once)
     if not _scheduler_started:

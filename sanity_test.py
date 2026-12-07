@@ -1341,8 +1341,10 @@ def L17_tv_and_retry():
                     if isinstance(n, ast.FunctionDef) and n.name == "_looks_like_video_device")
         rx = next(n for n in tree.body if isinstance(n, ast.Assign)
                   and getattr(n.targets[0], "id", "") == "_VIDEO_NAME_RE")
+        sd = [n for n in tree.body if isinstance(n, ast.Assign)
+              and getattr(n.targets[0], "id", "") == "_SMART_DISPLAY_RE"]   # v1.16.18
         ns = {"_re_video": _re}
-        exec(compile(ast.Module([rx, node], []), "app.py", "exec"), ns)
+        exec(compile(ast.Module([rx] + sd + [node], []), "app.py", "exec"), ns)
         f = ns["_looks_like_video_device"]
         cases = [
             (dict(name='65" Neo QLED'), True),                       # Rayyan's TV, no hard signal
@@ -1495,6 +1497,32 @@ def L17_tv_and_retry():
     t("HIGH", cat, "prayer-date-in-unit-timezone",
       'target_date.strftime("%s")' not in app,
       "the daily lookup must ask for the unit's own date, not the Pi's London date")
+
+    # v1.16.18: Nest Hubs / smart displays play; TVs and Chromecasts never do.
+    try:
+        import ast, re as _r
+        tree = ast.parse(app)
+        ns = {"_re_video": _r}
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and any(getattr(t_, "id", "") in ("_SMART_DISPLAY_RE", "_VIDEO_NAME_RE") for t_ in n.targets):
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+            if isinstance(n, ast.FunctionDef) and n.name == "_looks_like_video_device":
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+        f = ns["_looks_like_video_device"]
+        ok = (f("Living Room Display", "Google Nest Hub", "cast", 231941, 8009) is False
+              and f("Kitchen", "Google Nest Hub Max", None, 231941, 8009) is False
+              and f('65" Neo QLED', "Unknown model name", None, None, 8009) is True
+              and f("Living Room TV", "Chromecast", "cast", 198661, 8009) is True
+              and f("Hall speaker", "Google Nest Mini", "audio", 199172, 8009) is False)
+        t("CRITICAL", cat, "hubs-play-tvs-never", ok,
+          "Nest Hubs must be treated as speakers; TVs/Chromecasts must stay blocked")
+    except Exception as e:
+        err("CRITICAL", cat, "hubs-play-tvs-never", e)
+    t("HIGH", cat, "hub-exclusion-migrated",
+      "def _migrate_allow_hubs" in app and "_migrate_allow_hubs()" in app
+      and "'exclude_if_name_contains_any': []" in app
+      and 'id="config-exclude-names" value="display' not in html,
+      "the old display/hub name rule must be removed from defaults, saved configs and the console")
 
 def L16_portability():
     cat = "L16 portability"
