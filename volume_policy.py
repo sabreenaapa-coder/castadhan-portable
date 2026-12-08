@@ -49,6 +49,9 @@ _DEFAULT_TYPES = {
     # CORE + ALLOW — the call to prayer + the reminders the user must hear.
     "adhan":           {"category": "CORE",      "quiet": "ALLOW"},
     "adhan_compatible":{"category": "CORE",      "quiet": "ALLOW"},
+    # v1.16.19: the dua after the adhan is part of the adhan — same volume
+    # (incl. the per-prayer knob), same quiet-hours / silent-nights / Ramadan rules.
+    "dua_after_adhan": {"category": "CORE",      "quiet": "ALLOW"},
     "fajr_warning":    {"category": "CORE",      "quiet": "ALLOW"},
     "dhuhr_warning":   {"category": "CORE",      "quiet": "ALLOW"},
     "asr_warning":     {"category": "CORE",      "quiet": "ALLOW"},
@@ -153,6 +156,8 @@ def _ramadan_exempt(audio_type, prayer_name, policy):
     """True if this sound is on the Ramadan exemption list. Entries match either the
     bare audio_type or "audio_type:prayer" (case-insensitive)."""
     t = str(audio_type or "").strip().lower()
+    if t == "dua_after_adhan":
+        t = "adhan"   # follows the adhan it belongs to
     pr = str(prayer_name or "").strip().lower()
     for entry in policy.get("ramadan_exempt") or []:
         e = str(entry).strip().lower()
@@ -235,7 +240,7 @@ def resolve_play_volume(audio_type, speaker_base_volume, profile_config=None,
         # Only the DAYTIME level is affected; the quiet-hours behaviour below is unchanged
         # so a clip turned up in the day is still attenuated/suppressed at night.
         ratio = None
-        if audio_type in ("adhan", "adhan_compatible") and prayer_name:
+        if audio_type in ("adhan", "adhan_compatible", "dua_after_adhan") and prayer_name:
             ratio = _pct_ratio((p.get("adhan_volumes") or {}).get(str(prayer_name).strip().lower()))
         if ratio is None:
             ratio = _pct_ratio((p.get("type_volumes") or {}).get(audio_type))

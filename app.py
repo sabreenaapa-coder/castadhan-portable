@@ -261,6 +261,9 @@ DEFAULT_CONFIG = {
         # phone only buzzes when something genuinely needs attention.
         'telegram_only_on_failure': True,
         'enable_eid_takbeeraat': True,
+        # v1.16.19: the dua after the adhan plays straight after every adhan
+        # (all five prayers). On by default; switched off on the Adhan tab.
+        'dua_after_adhan': True,
         # v1.6.2: 'inclusive' (default) = Fajr 9 → Asr 13 Dhū al-Hijjah
         # 'strict' = 10-12 only (the pre-v1.6.2 behaviour, narrower scholarly view).
         # Doesn't affect Eid al-Fitr — that's always 1 Shawwal except Maghrib.
@@ -3518,6 +3521,10 @@ def _should_play_on_speaker(speaker_name: str, audio_type: str) -> bool:
         if speaker_name.lower().strip() in exclude_names:
             return False
     
+    # v1.16.19: the dua after the adhan goes wherever the adhan goes.
+    if audio_type == "dua_after_adhan":
+        audio_type = "adhan"
+
     # Check audio routing configuration
     routing = get_speaker_audio_routing(speaker_name)
     return routing.get(audio_type, True)
@@ -6459,6 +6466,42 @@ def play_takbeeraat_all(target: Optional[str] = None, prayer_name: Optional[str]
     log.info("🕌 Playing Takbeeraat on enabled speakers")
     _play_to_targets(AUDIO["takbeeraat"], target=target, audio_type="takbeeraat", prayer_name=prayer_name)
 
+DUA_AFTER_ADHAN_FILE = "audio/dua_after_adhan.mp3"
+
+
+def _dua_after_adhan_ready() -> bool:
+    try:
+        return os.path.getsize(os.path.join(ROOT, DUA_AFTER_ADHAN_FILE)) > 10000
+    except OSError:
+        return False
+
+
+def _dua_after_adhan_wanted(prayer_name: Optional[str]) -> bool:
+    """On by default; never after a test adhan; skipped (logged) if the file
+    hasn't reached this unit yet."""
+    if not RULES.get("dua_after_adhan", True):
+        return False
+    if (prayer_name or "").upper() == "TEST":
+        return False
+    if not _dua_after_adhan_ready():
+        log.warning("🤲 Dua after the adhan is on but its recording isn't on this unit yet — skipped")
+        _ensure_dua_after_adhan_file()
+        return False
+    return True
+
+
+def play_dua_after_adhan_all(target: Optional[str] = None, prayer_name: Optional[str] = None):
+    """v1.16.19: the dua after the adhan. Plays on the same speakers at the same
+    volume as the adhan it follows (volume policy treats it as part of the adhan)."""
+    if shutdown_event.is_set() or _scheduler_held():
+        return
+    if not RULES.get("dua_after_adhan", True) or not _dua_after_adhan_ready():
+        return
+    log.info(f"🤲 Playing the dua after the {prayer_name} adhan")
+    _play_to_targets(DUA_AFTER_ADHAN_FILE, target=target, audio_type="dua_after_adhan",
+                     prayer_name=prayer_name)
+
+
 def play_twilight(target: Optional[str] = None):
     """Play twilight reminder that Isha is combined with Maghrib."""
     if shutdown_event.is_set():
@@ -6521,6 +6564,29 @@ def play_adhan_all(target: Optional[str] = None, prayer_name: Optional[str] = No
         # restart-resilient.
         try:
             now = now_local()
+            # 0. v1.16.19: the dua after the adhan, straight after it. Only when
+            # the adhan actually played, never after a test adhan. Anything else
+            # chained (takbeeraat) waits for the dua to finish.
+            dua_len = 0.0
+            if played and _dua_after_adhan_wanted(prayer_name):
+                adhan_len = _audio_duration_seconds(adhan_file)
+                if not adhan_len or adhan_len < 60:
+                    adhan_len = 180
+                fire_at = now + timedelta(seconds=adhan_len + 1.0)
+                try:
+                    sched.add_job(
+                        play_dua_after_adhan_all,
+                        DateTrigger(run_date=fire_at),
+                        kwargs={"target": target, "prayer_name": prayer_name},
+                        id=f"dua_after_{prayer_name}_{now.strftime('%Y%m%d%H%M%S')}",
+                        replace_existing=True,
+                        misfire_grace_time=60,
+                    )
+                    dua_len = (_audio_duration_seconds(DUA_AFTER_ADHAN_FILE) or 25.0) + 1.0
+                    log.info(f"🤲 Dua after the adhan scheduled @ {fire_at.strftime('%H:%M:%S')} ({adhan_len:.0f}s after {prayer_name} adhan)")
+                except Exception as e:
+                    log.error(f"Failed to schedule the dua after the adhan: {e}")
+
             # 1. Eid Takbeeraat chaining.
             # v1.6.2: enforce minimum 180s delay (typical adhan length). If
             # _audio_duration_seconds() can't read the mp3 (missing ffprobe /
@@ -6530,7 +6596,7 @@ def play_adhan_all(target: Optional[str] = None, prayer_name: Optional[str] = No
                 adhan_len = _audio_duration_seconds(adhan_file)
                 if not adhan_len or adhan_len < 60:
                     adhan_len = 180  # safe default ≈ 3 min
-                fire_at = now + timedelta(seconds=adhan_len + 0.5)
+                fire_at = now + timedelta(seconds=adhan_len + 0.5 + dua_len)
                 try:
                     sched.add_job(
                         play_takbeeraat_all,
@@ -7768,6 +7834,38 @@ def _download_adhan_option(opt):
                 _adhan_pending.pop(r, None)
 
 
+# v1.16.19: the dua after the adhan. Like the short adhan, the recording lives in
+# the repo and is fetched once into audio/, where it survives every update.
+_DUA_OPT = {"id": "dua_after_adhan", "title": "Dua after the adhan", "file": DUA_AFTER_ADHAN_FILE}
+
+
+def _ensure_dua_after_adhan_file():
+    """Start a one-off background download if the dua is on but missing."""
+    if _dua_after_adhan_ready() or not RULES.get("dua_after_adhan", True):
+        return
+    with _adhan_lock:
+        if _adhan_downloads.get(_DUA_OPT["id"]) == "downloading":
+            return
+        _adhan_downloads[_DUA_OPT["id"]] = "downloading"
+    threading.Thread(target=_download_adhan_option, args=(_DUA_OPT,),
+                     name="dua_after_adhan_download", daemon=True).start()
+
+
+@app.route("/api/adhan/dua", methods=["POST"])
+def api_adhan_dua():
+    data = request.get_json(silent=True) or {}
+    if "enabled" not in data:
+        return jsonify({"ok": False, "error": "send {enabled: true|false}"}), 400
+    enabled = bool(data.get("enabled"))
+    with _state_lock:
+        RULES["dua_after_adhan"] = enabled
+    _save_config_yaml(CFG)
+    log.info(f"🤲 Dua after the adhan turned {'on' if enabled else 'off'}")
+    if enabled:
+        _ensure_dua_after_adhan_file()
+    return jsonify({"ok": True, "enabled": enabled, "ready": _dua_after_adhan_ready()})
+
+
 @app.route("/api/adhan/options", methods=["GET"])
 def api_adhan_options():
     out = []
@@ -7786,9 +7884,15 @@ def api_adhan_options():
                     "status": "ready" if ready else (dl or "not downloaded")})
     with _adhan_lock:
         pending = dict(_adhan_pending)
+    with _adhan_lock:
+        dua_dl = _adhan_downloads.get(_DUA_OPT["id"])
+    dua_ready = _dua_after_adhan_ready()
     return jsonify({"ok": True, "options": out,
                     "current": {r: _adhan_current_choice(r) for r in _ADHAN_ROLES},
-                    "pending": pending})
+                    "pending": pending,
+                    "dua": {"enabled": bool(RULES.get("dua_after_adhan", True)),
+                            "file": DUA_AFTER_ADHAN_FILE, "ready": dua_ready,
+                            "status": "ready" if dua_ready else (dua_dl or "not downloaded")}})
 
 
 @app.route("/api/adhan/select", methods=["POST"])
@@ -8576,6 +8680,12 @@ def ensure_initialized():
         threading.Thread(target=refresh_prayer_calendar, daemon=True, name="prayer_calendar").start()
     except Exception as e:
         log.error(f"Could not start clock watch / prayer calendar: {e}")
+
+    # v1.16.19: fetch the dua after the adhan once if it's on but not here yet.
+    try:
+        _ensure_dua_after_adhan_file()
+    except Exception as e:
+        log.error(f"Could not start the dua download: {e}")
 
     # v1.9.8: kick off the scheduled_audio (Quran Programs) download worker
     # before the scheduler starts, so any enabled-but-not-yet-downloaded

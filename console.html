@@ -1344,6 +1344,17 @@ body.cp-playing .cp-now{display:flex;}
           </div>
           <audio id="adhan-preview" preload="none" style="width:100%;margin-top:8px;display:none;" controls></audio>
         </div>
+        <div class="control-group">
+          <h4>🤲 Dua after the adhan</h4>
+          <div class="setting-item checkbox">
+            <input type="checkbox" id="adhan-dua-enabled" onchange="onAdhanDuaChange()">
+            <label for="adhan-dua-enabled"><strong>Play the dua straight after every adhan</strong></label>
+            <button class="control-btn" onclick="previewAdhanDua()" title="Listen here" style="margin-left:8px;">▶</button>
+          </div>
+          <small id="adhan-dua-status" style="display:block;color:#888;margin-top:4px;font-size:.8em;">
+            Same speakers and volume as the adhan. It doesn't play after a test adhan.
+          </small>
+        </div>
       </div>
     </div>
 
@@ -2707,6 +2718,14 @@ async function loadAdhanChoices() {
         st.textContent = failed ? "Couldn't download that one. Check the internet connection and try again." : '';
       }
     });
+    const d = j.dua, cb = $('adhan-dua-enabled'), ds = $('adhan-dua-status');
+    if (d && cb) {
+      cb.checked = !!d.enabled;
+      _adhanDua = d;
+      if (d.enabled && d.status === 'downloading') { ds.textContent = 'Downloading the dua… it starts playing after the adhan once it is ready.'; busy = true; }
+      else if (d.enabled && !d.ready) ds.textContent = "The dua isn't on this unit yet. It downloads by itself when the internet is available.";
+      else ds.textContent = "Same speakers and volume as the adhan. It doesn't play after a test adhan.";
+    }
     clearTimeout(_adhanPoll);
     if (busy) _adhanPoll = setTimeout(loadAdhanChoices, 3000);
   } catch (e) { console.error('loadAdhanChoices failed:', e); }
@@ -2722,6 +2741,20 @@ async function onAdhanChoice(role) {
     else { showToast((role === 'fajr_adhan' ? 'Fajr' : 'Adhan') + ' changed'); }
   } catch (e) { showToast('Save failed: ' + e.message); }
   loadAdhanChoices();
+}
+let _adhanDua = null;
+async function onAdhanDuaChange() {
+  const enabled = $('adhan-dua-enabled').checked;
+  try {
+    const j = await (await fetch('/api/adhan/dua', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })).json();
+    showToast(j.ok ? (enabled ? 'Dua after the adhan turned on' : 'Dua after the adhan turned off') : (j.error || 'Could not save'));
+  } catch (e) { showToast('Save failed: ' + e.message); }
+  loadAdhanChoices();
+}
+function previewAdhanDua() {
+  const a = $('adhan-preview');
+  if (!_adhanDua || !_adhanDua.ready) { showToast('The dua is not on the unit yet'); return; }
+  a.style.display = 'block'; a.src = '/media/' + _adhanDua.file; a.play().catch(() => {});
 }
 function previewAdhan(role) {
   const id = $('adhan-choice-' + role).value, a = $('adhan-preview');
@@ -3256,7 +3289,8 @@ async function testAudio(audioKey) {
    in a user-facing surface. */
 const AUDIO_KEY_DISPLAY = {
   adhan:            'Adhan',
-  fajr_warning:     'Fajr Warning (5 min to sunrise)',
+  dua_after_adhan:  'Dua after the adhan',
+  fajr_warning:    'Fajr Warning (5 min to sunrise)',
   dhuhr_warning:    'Dhuhr Warning (end of Dhuhr time)',
   asr_warning:      'Asr Warning (end of Asr time)',
   maghrib_warning:  'Maghrib Warning (end of Maghrib time)',

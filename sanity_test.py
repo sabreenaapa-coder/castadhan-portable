@@ -1452,6 +1452,42 @@ def L17_tv_and_retry():
       "_adhan_pending[role] = opt[\"id\"]" in app and "os.replace(tmp, dst)" in app,
       "a not-yet-downloaded choice must not switch the adhan until the file is in place")
 
+    # v1.16.19: the dua after the adhan — on by default, switchable on the Adhan tab.
+    t("HIGH", cat, "dua-after-adhan-wired",
+      "'dua_after_adhan': True" in app and "play_dua_after_adhan_all," in app
+      and "if played and _dua_after_adhan_wanted(prayer_name)" in app
+      and '@app.route("/api/adhan/dua"' in app and 'id="adhan-dua-enabled"' in html
+      and "_ensure_dua_after_adhan_file()" in app,
+      "default on; chained only after an adhan that played; toggle + auto-download exist")
+    t("HIGH", cat, "dua-after-adhan-never-after-test",
+      'if (prayer_name or "").upper() == "TEST":' in app,
+      "a test adhan must never chain the dua")
+    try:
+        dua_ok = all(os.path.getsize(os.path.join(SRC_DIR, f)) > 10000
+                     for f in ("audio/dua_after_adhan.mp3", "audio/dua_after_adhan_compatible.mp3"))
+    except Exception:
+        dua_ok = False
+    t("HIGH", cat, "dua-after-adhan-in-repo", dua_ok or not os.path.isdir(os.path.join(SRC_DIR, ".git")),
+      "units download the dua from the repo, so both files must be committed")
+    try:
+        import importlib.util as _ilu
+        from datetime import datetime as _dt
+        _spec = _ilu.spec_from_file_location("vp_dua", os.path.join(SRC_DIR, "volume_policy.py"))
+        _vp = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_vp)
+        night, day = _dt(2026, 12, 9, 5, 0), _dt(2026, 12, 9, 13, 0)
+        silent = {"quiet_hours": {"start": "22:00", "end": "10:00", "silence_all": True}}
+        knob = {"adhan_volumes": {"dhuhr": 50}}
+        r = _vp.resolve_play_volume
+        dua_policy_ok = (
+            r("dua_after_adhan", 80, None, night, "Fajr") == r("adhan", 80, None, night, "Fajr") == 80
+            and r("dua_after_adhan", 80, silent, night, "Fajr") is None
+            and r("dua_after_adhan", 80, silent, night, "Fajr", ramadan=True) == 80
+            and r("dua_after_adhan", 80, knob, day, "Dhuhr") == r("adhan", 80, knob, day, "Dhuhr") == 40)
+    except Exception as e:
+        dua_policy_ok = False
+    t("CRITICAL", cat, "dua-after-adhan-follows-adhan-volume", dua_policy_ok,
+      "dua plays exactly like its adhan: full at night, silenced only when the adhan is, per-prayer knob applies")
+
     # v1.16.17: a speaker group that contains a TV is never cast to; a group led
     # by a Nest Hub / smart display still is (Rayyan's "whole house").
     try:
