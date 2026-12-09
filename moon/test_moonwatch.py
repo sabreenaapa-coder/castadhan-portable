@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Replays real past watch evenings through the moon-watch decision rule.
+
+Posts are @HaramainInfo's own posts from those evenings (text as shown on X,
+some cut short), in the order they were posted, including the progress
+updates that came before each result. Headlines are Google News results for
+the 2026 evenings. Run:  python3 -I moon/test_moonwatch.py
+"""
+import os
+import sys
+from datetime import date
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from moonwatch import decide  # noqa: E402
+
+H = lambda t, utc: {"outlet": "@HaramainInfo", "trusted": True, "text": t, "utc": utc}
+N = lambda t, outlet: {"outlet": outlet, "trusted": False, "text": t, "utc": "news"}
+
+EVENINGS = [
+    # (name, watch evening, target month, posts in time order, expected start, seen)
+    ("Ramadan 1444", date(2023, 3, 21), 9, [
+        H("Preparations to sight the #Ramadan1444 crescent have started in Saudi Arabia.\n\nWatch this space for latest updates!", "14:27"),
+        H("Preparations for the search of the crescent moon for the month of #Ramadan 1444 are underway at the Tumair observatory.", "14:44"),
+        H("NEWS | The crescent moon has NOT been sighted in Saudi Arabia. Subsequently, #Ramadan will commence on the night of Wednesday, the first day", "15:13"),
+    ], date(2023, 3, 23), False),
+    ("Shawwal 1444", date(2023, 4, 20), 10, [
+        H("Preparations in Tumair to sight the Shawwal crescent. \n\nOfficial updates to follow soon. In sha Allah", "14:22"),
+        H("NEWS | The crescent moon has been sighted in Saudi Arabia. #EidAlFitr will be celebrated on Friday 21st April 2023.\n\nMay Allah ﷻ accept our ", "15:26"),
+    ], date(2023, 4, 21), True),
+    ("Dhul Hijjah 1444", date(2023, 6, 18), 12, [
+        H("Crescent observation committees in the Kingdom of Saudi Arabia are finalising preparations to investigate the sighting of the crescent moon ", "15:07"),
+        H("NEWS | The crescent moon has been sighted in Saudi Arabia.\n\nSee below for key dates:\n- Monday 19th June 2023: 1st Dhul Hijjah 1444\n- Tuesday", "15:48"),
+    ], date(2023, 6, 19), True),
+    ("Ramadan 1445", date(2024, 3, 10), 9, [
+        H("The moon sighting committee continues its observation of the Ramadan crescent, despite the difficulty of sighting it in these conditions.", "14:50"),
+        H("Images from the various locations within the Kingdom of Saudi Arabia where the moon sighting locations are based. \n\nFollow our update very shortly on the announ", "14:59"),
+        H("Tumair News: \n\nUnable to sight the crescent moon of Ramadan at the Tumair Observatory.", "15:06"),
+        H("BREAKING NEWS | The crescent moon has been sighted in Saudi Arabia.\nTherefore, Ramadhān 1445 will begin tonight.\n\nMay Allāh ﷻ accept our siyām, qiyām & acts of ", "15:08"),
+    ], date(2024, 3, 11), True),
+    ("Shawwal 1445", date(2024, 4, 8), 10, [
+        H("As per the predictions of astronomers, it is very likely for this #Ramadan to be 30 days.\n\nHowever, as per the sunnah of the Prophet ﷺ, an attempt will be made ", "08:54"),
+        H("Preparations in Tumair to sight the Shawwal crescent.\n\nAnnouncement to follow in just over 1 hour!", "14:14"),
+        H('The observer "Abdullah Al-Khudairi":\n\n"It\'s difficult to sight the Shawwal crescent due to the clouds."', "15:00"),
+        H("BREAKING NEWS | The crescent moon was NOT sighted in Saudi Arabia. Therefore, Eid Al Fitr will be celebrated on Wednesday, 10th April 2024.\n\nMay Allāh ﷻ allow u", "15:12"),
+    ], date(2024, 4, 10), False),
+    ("Dhul Hijjah 1445", date(2024, 6, 6), 12, [
+        H("Current Update: Moon Sighting \n\nThe cloud cover was increasing in the sky over the Tumair Observatory.\n\nClouds were covering the sky over Tumair, making it diff", "15:51"),
+        H("NEWS: \n\nThe Dhul-Hijjah crescent could not be sighted in Sudair and Tumair. \n\nAwaiting results from the other observatories in the Kingdom.", "15:58"),
+        H("The Moon has NOT been sighted as of yet in the Kingdom Of Saudi Arabia. \n\nThe Official Announcement is due to follow shortly.", "16:07"),
+        H("Moon Sighting Update:\n\nScenarios for determining Eid Ul Adha in Saudi Arabia:\n\n1) If the sighting of the Dhul Hijjah crescent is confirmed this evening, Eid Ul ", "16:20"),
+        H("BREAKING | The crescent moon has been sighted in Saudi Arabia. Dhul Hijjah 1445 (2024) has commenced. #Hajj #HaramainInfo", "16:27"),
+    ], date(2024, 6, 7), True),
+    ("Ramadan 1446", date(2025, 2, 28), 9, [
+        H("BREAKING NEWS | The crescent moon has been sighted in Saudi Arabia. Therefore, Ramadhān 1446 will begin tonight.", "15:00"),
+    ], date(2025, 3, 1), True),
+    ("Shawwal 1446", date(2025, 3, 29), 10, [
+        H("BREAKING NEWS | The crescent moon has been sighted in Saudi Arabia. #EidAlFitr will be celebrated on Sunday, 30th March 2025.\n\nMay Allāh accept our siyām, qiyām", "15:13"),
+    ], date(2025, 3, 30), True),
+    ("Dhul Hijjah 1446", date(2025, 5, 27), 12, [
+        H("BREAKING NEWS: The crescent moon has been sighted in Saudi Arabia — Dhul Hijjah 1446 begins tonight.\n\n*Day of ‘Arafah: 5 June 2025*\n*Eid Al-Adha: 6 June 2025*\n\n", "15:40"),
+    ], date(2025, 5, 28), True),
+    ("Ramadan 1447", date(2026, 2, 17), 9, [
+        N("#PTVNewsTonight | Ramadan to officially begin on Feb. 19 following no sighting of Shawwal crescent moon tonigh", "PTV News"),
+        N("BREAKING: Moon not sighted! Ramadan will begin on Thursday, February 19, 2026, as announced by the Bangsamoro", "Bangsamoro"),
+        N("Birmingham mosque announces Ramadan 2026 date in line with Saudi moonsighting", "Birmingham Live"),
+        N("Crescent moon sighting tonight to officially mark start of Ramadan", "Times Kuwait"),
+        H("BREAKING NEWS | The crescent moon has been sighted in Saudi Arabia. Therefore, Ramadhān 1447 will begin tonight.", "14:54"),
+    ], date(2026, 2, 18), True),
+    ("Shawwal 1447", date(2026, 3, 18), 10, [
+        N('"Weather is not clear": Saudi Arabia gives update on Eid Al Fitr 2026 day', "Legit.ng"),
+        N("Eid 2026 Moon Sighting in India, Saudi Arabia and UAE: Is Eid Ul Fitr on March 20 or 21? Check expected d", "The Times of India"),
+        N("Eid 2026 Moon Sighting in Saudi Arabia Today: Live Updates", "ummid.com"),
+        H("BREAKING NEWS | The crescent moon has NOT been sighted in Saudi Arabia. Therefore, #EidAlFitr will be celebrated on Friday, 20th March 2026.", "15:06"),
+    ], date(2026, 3, 20), False),
+    # Haramain's result post for this evening did not come up in X search, so
+    # this one is decided by news headlines alone (two outlets must agree).
+    ("Dhul Hijjah 1447 (news only)", date(2026, 5, 17), 12, [
+        H("The Supreme Court calls upon all Muslims across the Kingdom to look out for the sighting of the crescent moon of the month of Dhul Hijjah.", "15:13"),
+        H("The Crescent Sighting Committee is holding its meeting regarding the sighting of the Dhul Hijjah crescent.", "15:18"),
+        N("Bakrid 2026: Eid al-Adha to be celebrated in India on May 28, announces Jama Masjid Shahi Imam", "India TV News"),
+        N("Dhul Hijjah moon sighted in Pakistan, Eid Al-Adha to be observed on May 27", "Arab News PK"),
+        N("Arafat Day on Tuesday, May 26 and Eid Al-Adha on May 27", "Saudi Gazette"),
+        N("Crescent moon sighted in Saudi Arabia, Eid Al Adha date revealed", "Gulf News"),
+    ], date(2026, 5, 18), True),
+]
+
+
+def run():
+    fails = 0
+    for name, watch, target, posts, want_start, want_seen in EVENINGS:
+        result, decided_at = None, None
+        for i in range(1, len(posts) + 1):
+            d = decide(posts[:i], watch, target)
+            if d and not result:
+                result, decided_at = d, i
+        last = len(posts)
+        ok = (result is not None and result["start"] == want_start.isoformat()
+              and result["seen"] == want_seen and decided_at == last)
+        # The rule must not decide before the final post on any evening
+        # (progress updates and other countries' news must never decide it).
+        tag = "PASS" if ok else "FAIL"
+        fails += not ok
+        got = f"{result['start']} {'seen' if result['seen'] else 'not seen'} via {result['basis']} after post {decided_at}/{last}" if result else "no decision"
+        print(f"{tag}  {name:28s} want {want_start} {'seen' if want_seen else 'not seen':8s} got {got}")
+    # A real Saudi result headline alone (one outlet) must not decide.
+    single = decide([N("Eid Al-Fitr to be celebrated on Friday in Saudi Arabia after Shawwal moon not sighted", "Arab News")],
+                    date(2026, 3, 18), 10)
+    print(("PASS" if single is None else "FAIL") + "  one news outlet alone does not decide")
+    fails += single is not None
+    pair = decide([N("Eid Al-Fitr to be celebrated on Friday in Saudi Arabia after Shawwal moon not sighted", "Arab News"),
+                   N("Saudi Arabia announces Eid Al-Fitr on Friday, March 20", "Saudi Gazette")], date(2026, 3, 18), 10)
+    ok = pair is not None and pair["start"] == "2026-03-20" and not pair["seen"]
+    print(("PASS" if ok else "FAIL") + "  two Saudi outlets agreeing decide (Eid 2026 headlines)")
+    fails += not ok
+    clash = decide([H("BREAKING NEWS | The crescent moon has been sighted in Saudi Arabia. Therefore, Ramadhān 1447 will begin tonight.", ""),
+                    N("Saudi Arabia: Ramadan crescent not sighted, fasting begins Thursday", "Arab News"),
+                    N("Ramadan moon not sighted in Saudi Arabia; Ramadan to begin Thursday", "Saudi Gazette")], date(2026, 2, 17), 9)
+    print(("PASS" if clash is None else "FAIL") + "  sources that disagree do not decide")
+    fails += clash is not None
+    print(f"\n{'ALL PASS' if not fails else f'{fails} FAILED'}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

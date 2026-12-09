@@ -1,0 +1,35 @@
+# Moon watch: learns Saudi Arabia's crescent announcement for Ramadan, Shawwal
+# and Dhul Hijjah and commits it to moon/moon.json, which every unit reads.
+# On most days the job checks the Hijri date and stops within seconds. On the
+# 28th–30th of Sha'ban, Ramadan and Dhul Qa'dah it polls every minute until a
+# decision (announcements have come 14:54–16:27 UTC, 2023–2026).
+name: moonwatch
+
+on:
+  schedule:
+    # Two starts per day (GitHub can delay or drop a scheduled start); the
+    # second queues behind the first and exits at once if already decided.
+    - cron: "17 13 * * *"   # 16:17 Makkah
+    - cron: "37 15 * * *"   # 18:37 Makkah
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: moonwatch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Watch for the announcement
+        env:
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+        run: python3 -I moon/moonwatch.py
+      - name: Decision rule still passes the past evenings
+        if: always()
+        run: python3 -I moon/test_moonwatch.py

@@ -4776,46 +4776,133 @@ def compute_current_next():
         }
     }
 
+# ---------------- Saudi moon announcements (v1.16.21) ----------------
+# Ramadan, Shawwal (Eid al-Fitr) and Dhul Hijjah begin when Saudi Arabia
+# announces the crescent, not when a calendar says. moon/moonwatch.py runs on
+# GitHub Actions on each 29th evening and records the announcement in
+# moon/moon.json. Units fetch that file every 10 minutes and keep a copy, so an
+# announced start date still applies offline. For the 30 days after an
+# announced start it overrides AlAdhan's calculated date. With no announcement
+# on file, AlAdhan (Saudi-adjusted calendar) is used as before.
+_MOON_URL = "https://raw.githubusercontent.com/sabreenaapa-coder/castadhan-portable/main/moon/moon.json"
+_MOON_FILE = os.path.join(os.path.dirname(_LAST_TIMES_FILE), "moon.json")
+_MOON_MONTH_NAME = {9: "Ramadan", 10: "Shawwal (Eid al-Fitr)", 12: "Dhul Hijjah"}
+_moon_months = {}            # "1448-09" -> entry with start as a date
+_moon_etag = None
+_moon_fail_logged_at = 0.0
+
+
+def _parse_moon(doc) -> dict:
+    out = {}
+    for key, e in ((doc or {}).get("months") or {}).items():
+        try:
+            y, m = (int(x) for x in key.split("-"))
+            if m in (9, 10, 12):
+                out[key] = dict(e, start=date.fromisoformat(e["start"]), year=y, month=m)
+        except Exception:
+            continue
+    return out
+
+
+def _load_moon_file():
+    global _moon_months
+    try:
+        with open(_MOON_FILE) as f:
+            _moon_months = _parse_moon(json.load(f))
+        if _moon_months:
+            log.info(f"🌙 Saudi announcements on file: {', '.join(sorted(_moon_months))}")
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log.error(f"🌙 moon.json unreadable: {e}")
+
+
+def moon_override_for(d: date) -> Optional[dict]:
+    """Hijri date for civil day d from an announced month start, or None.
+    Covers 30 days from the start: with no later announcement the month is
+    taken to complete 30 days."""
+    best = None
+    for e in _moon_months.values():
+        n = (d - e["start"]).days
+        if 0 <= n < 30 and (best is None or e["start"] > best[0]["start"]):
+            best = (e, n)
+    if not best:
+        return None
+    e, n = best
+    return {"day": n + 1, "month": e["month"], "year": e["year"]}
+
+
+def refresh_moon_announcements():
+    """Fetch moon/moon.json; on change, save it, drop cached Hijri dates and
+    tell the owner. Quiet when nothing changed; failures logged once an hour."""
+    global _moon_months, _moon_etag, _moon_fail_logged_at
+    try:
+        r = requests.get(_MOON_URL, timeout=REQUEST_TIMEOUT,
+                         headers={"If-None-Match": _moon_etag} if _moon_etag else {})
+        if r.status_code == 304:
+            return
+        r.raise_for_status()
+        doc = r.json()
+        new = _parse_moon(doc)
+        _moon_etag = r.headers.get("ETag")
+        changed = [k for k in new if k not in _moon_months or new[k]["start"] != _moon_months[k]["start"]]
+        if not changed and new.keys() == _moon_months.keys():
+            return
+        tmp = _MOON_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(doc, f)
+        os.replace(tmp, _MOON_FILE)
+        _moon_months = new
+        _hijri_cache.clear()
+        _ramadan_cache["date"] = None
+        today = now_local().date()
+        for k in sorted(changed):
+            e = new[k]
+            msg = (f"Saudi announcement: {_MOON_MONTH_NAME[e['month']]} {e['year']} begins "
+                   f"{e['start']:%a %d %b %Y} (crescent {'seen' if e.get('seen') else 'not seen'}; "
+                   f"{e.get('basis', '')})")
+            log.info(f"🌙 {msg}")
+            if e["start"] >= today - timedelta(days=1):      # not for old back-filled entries
+                _telegram_send(f"🌙 CastAdhan ({_site_label()}): {msg}. Schedule follows it.")
+    except Exception as e:
+        if time.monotonic() - _moon_fail_logged_at > 3600:
+            log.warning(f"🌙 Could not check Saudi announcements (will keep trying): {e}")
+            _moon_fail_logged_at = time.monotonic()
+
+
+def schedule_moon_watch():
+    try:
+        if 'moon_refresh' not in [job.id for job in sched.get_jobs()]:
+            sched.add_job(refresh_moon_announcements, IntervalTrigger(minutes=10), id="moon_refresh", replace_existing=True,
+                          next_run_time=now_local() + timedelta(seconds=30))
+            log.info("Scheduled Saudi moon-announcement check every 10 minutes")
+    except Exception as e:
+        log.error(f"Error scheduling moon-announcement check: {e}")
+
+
+_load_moon_file()
+
 # ---------------- Ramadan Detection ----------------
 _ramadan_cache = {"date": None, "is_ramadan": None}
 
 def is_ramadan_today() -> bool:
-    """Check if today is in Ramadan using Hijri calendar"""
-    today = date.today()
+    """Is today (the unit's local date) in Ramadan? Uses the same Hijri lookup
+    as everything else, so a Saudi announcement on file wins and it still works
+    offline inside an announced month. False if the date can't be found."""
+    today = now_local().date()
 
     if _ramadan_cache["date"] == today:
         return _ramadan_cache["is_ramadan"]
 
-    try:
-        date_str = today.strftime("%d-%m-%Y")
-        url = f"https://api.aladhan.com/v1/gToH"
-        params = {
-            'date': date_str,
-            'latitude': LATITUDE,
-            'longitude': LONGITUDE
-        }
-
-        log.info(f"Checking Ramadan status via: {url}?date={date_str}")
-        r = requests.get(url, params=params, timeout=REQUEST_TIMEOUT)
-        r.raise_for_status()
-        data = r.json()
-
-        if data.get("code") == 200:
-            hijri_month = int(data["data"]["hijri"]["month"]["number"])
-            is_ramadan = (hijri_month == 9)
-
-            _ramadan_cache["date"] = today
-            _ramadan_cache["is_ramadan"] = is_ramadan
-
-            log.info(f"🌙 Ramadan check: Hijri month {hijri_month} -> {'RAMADAN' if is_ramadan else 'not Ramadan'}")
-            return is_ramadan
-        else:
-            log.error(f"Failed to get Hijri date: {data}")
-            return False
-
-    except Exception as e:
-        log.error(f"Error checking Ramadan status: {e}")
+    h = _hijri_from_gregorian_day(today)
+    if not h:
+        log.error("Ramadan check: Hijri date unavailable")
         return False
+    is_ramadan = (h["month"] == 9)
+    _ramadan_cache["date"] = today
+    _ramadan_cache["is_ramadan"] = is_ramadan
+    log.info(f"🌙 Ramadan check: {h['day']}/{h['month']}/{h['year']} AH -> {'RAMADAN' if is_ramadan else 'not Ramadan'}")
+    return is_ramadan
 
 # ---------------- Eid / Hijri helpers (sunset-aware) ----------------
 _hijri_cache = {}  # key: "DD-MM-YYYY" -> payload dict
@@ -4838,7 +4925,12 @@ def _hijri_from_gregorian_day(d: date) -> Optional[dict]:
     global _last_successful_hijri
     
     key = d.strftime("%d-%m-%Y")
-    
+
+    # v1.16.21: a Saudi announcement on file decides Ramadan/Shawwal/Dhul Hijjah.
+    ov = moon_override_for(d)
+    if ov:
+        return ov
+
     # Limit cache size to prevent memory growth
     if len(_hijri_cache) > MAX_HIJRI_CACHE_SIZE:
         oldest = next(iter(_hijri_cache))
@@ -5937,6 +6029,7 @@ def schedule_today():
         schedule_health_check()
         schedule_twilight_scan()
         schedule_daily_summary()  # v1.8.0: Telegram daily digest
+        schedule_moon_watch()     # v1.16.21: Saudi crescent announcements
 
         # v1.9.8: register today's scheduled_audio (Quran Programs) jobs.
         # Reads config.yaml `scheduled_audio` map, computes absolute fire

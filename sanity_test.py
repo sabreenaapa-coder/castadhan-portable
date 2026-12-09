@@ -1529,6 +1529,53 @@ def L17_tv_and_retry():
       and app.count('raise RuntimeError("internet lookups paused after a recent failure")') == 2,
       "after a failed lookup the network isn't retried for a few minutes (no timeout pile-up under the watchdog)")
 
+    # v1.16.21: a Saudi announcement on file decides Ramadan / Shawwal / Dhul
+    # Hijjah ahead of the calculated calendar, and still does with no internet.
+    try:
+        import ast
+        from datetime import date as _d, timedelta as _td
+        tree = ast.parse(app)
+        def _boom(*a, **k):
+            raise OSError("offline")
+        from typing import Optional as _Opt
+        ns = {"date": _d, "Optional": _Opt, "requests": type("R", (), {"get": staticmethod(_boom)}),
+              "_hijri_cache": {}, "_last_successful_hijri": {"date": None, "hijri": None},
+              "MAX_HIJRI_CACHE_SIZE": 5, "LATITUDE": 0, "LONGITUDE": 0, "REQUEST_TIMEOUT": 1,
+              "log": type("L", (), {"error": staticmethod(lambda *a: None), "debug": staticmethod(lambda *a: None)})}
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name in ("_parse_moon", "moon_override_for", "_hijri_from_gregorian_day"):
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+        ns["_moon_months"] = ns["_parse_moon"]({"months": {
+            "1448-09": {"start": "2027-02-08"}, "1448-10": {"start": "2027-03-10"}, "1448-07": {"start": "2027-01-01"}}})
+        h = ns["_hijri_from_gregorian_day"]
+        moon_ok = (h(_d(2027, 2, 7)) is None                                   # before: calendar (offline → none)
+                   and h(_d(2027, 2, 8)) == {"day": 1, "month": 9, "year": 1448}
+                   and h(_d(2027, 3, 9)) == {"day": 30, "month": 9, "year": 1448}
+                   and h(_d(2027, 3, 10)) == {"day": 1, "month": 10, "year": 1448}  # Eid
+                   and h(_d(2027, 4, 9)) is None                               # past 30 days of Shawwal
+                   and "1448-07" not in ns["_moon_months"])                   # only the 3 announced months
+    except Exception:
+        moon_ok = False
+    t("CRITICAL", cat, "saudi-announcement-decides-month", moon_ok,
+      "announced start dates set Ramadan/Eid even offline; months complete 30 days without a later announcement")
+    import re as _re
+    _isr = _re.search(r"def is_ramadan_today\(\).*?\n(?=def |# -)", app, _re.S)
+    t("HIGH", cat, "ramadan-check-uses-unit-date-and-announcements",
+      bool(_isr) and "now_local().date()" in _isr.group(0) and "_hijri_from_gregorian_day(today)" in _isr.group(0)
+      and "date.today()" not in _isr.group(0),
+      "Ramadan mode follows the unit's own date and the Saudi announcement, not the system clock or a separate lookup")
+    t("HIGH", cat, "moon-announcements-polled", "schedule_moon_watch()" in app and "_load_moon_file()" in app,
+      "units check moon/moon.json every 10 minutes and load the saved copy at start")
+    try:
+        import subprocess as _sp
+        _mw = _sp.run([sys.executable, "-I", os.path.join(SRC_DIR, "moon", "test_moonwatch.py")],
+                      capture_output=True, text=True, timeout=60)
+        mw_ok = _mw.returncode == 0 and "ALL PASS" in _mw.stdout
+    except Exception:
+        mw_ok = False
+    t("CRITICAL", cat, "moonwatch-replays-past-evenings", mw_ok,
+      "the cloud decision rule gets 2023–2026's announcement evenings right and ignores progress updates")
+
     # v1.16.17: a speaker group that contains a TV is never cast to; a group led
     # by a Nest Hub / smart display still is (Rayyan's "whole house").
     try:

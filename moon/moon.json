@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "about": "Start dates of Ramadan (09), Shawwal (10) and Dhul Hijjah (12) as announced by Saudi Arabia. Written by moon/moonwatch.py; read by every CastAdhan unit.",
+  "months": {
+    "1447-09": {"start": "2026-02-18", "seen": true, "watch_evening": "2026-02-17", "basis": "backfilled from @HaramainInfo", "sources": [{"outlet": "@HaramainInfo", "url": "", "text": "BREAKING NEWS | The crescent moon has been sighted in Saudi Arabia. Therefore, Ramadhān 1447 will begin tonight."}]},
+    "1447-10": {"start": "2026-03-20", "seen": false, "watch_evening": "2026-03-18", "basis": "backfilled from @HaramainInfo", "sources": [{"outlet": "@HaramainInfo", "url": "", "text": "BREAKING NEWS | The crescent moon has NOT been sighted in Saudi Arabia. Therefore, #EidAlFitr will be celebrated on Friday, 20th March 2026."}]},
+    "1447-12": {"start": "2026-05-18", "seen": true, "watch_evening": "2026-05-17", "basis": "backfilled from Gulf News, Arab News, Saudi Gazette", "sources": []}
+  }
+}
