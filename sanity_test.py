@@ -1488,6 +1488,47 @@ def L17_tv_and_retry():
     t("CRITICAL", cat, "dua-after-adhan-follows-adhan-volume", dua_policy_ok,
       "dua plays exactly like its adhan: full at night, silenced only when the adhan is, per-prayer knob applies")
 
+    # v1.16.20: the prayer-time cache keeps several days, so the watchdog's
+    # once-a-minute /api/state probe (today + tomorrow) never re-downloads.
+    try:
+        import ast, threading as _th
+        from datetime import date as _d, timedelta as _td
+        tree = ast.parse(app)
+        calls = []
+        ns = {"_prayer_cache": {"date": None, "times": None, "days": {}},
+              "_prayer_cache_lock": _th.Lock(), "_PRAYER_CACHE_DAYS": 4,
+              "_prayer_fetch_state": _th.local(), "date": _d}
+        def _fake_fetch(d):
+            calls.append(d)
+            ns["_prayer_fetch_state"].cacheable = (d != _d(2027, 1, 1))
+            return {"Fajr": str(d)}
+        ns["fetch_prayer_times"] = _fake_fetch
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name == "get_times_for":
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+        g = ns["get_times_for"]
+        today = _d(2026, 12, 9); tom = today + _td(days=1)
+        for _ in range(60):                       # an hour of watchdog probes
+            g(today); g(tom)
+        hour_ok = len(calls) == 2 and g(today)["Fajr"] == str(today) and g(tom)["Fajr"] == str(tom)
+        ns["_prayer_cache"]["date"] = None        # what refresh_daily / config saves do
+        g(today)
+        reset_ok = len(calls) == 3
+        g(_d(2027, 1, 1)); g(_d(2027, 1, 1))      # stale fallback must not be kept
+        stale_ok = calls.count(_d(2027, 1, 1)) == 2
+        for i in range(10):
+            g(today + _td(days=i))
+        bounded_ok = len(ns["_prayer_cache"]["days"]) <= 4
+        cache_ok = hour_ok and reset_ok and stale_ok and bounded_ok
+    except Exception:
+        cache_ok = False
+    t("CRITICAL", cat, "prayer-cache-no-refetch-per-probe", cache_ok,
+      "an hour of today+tomorrow lookups = 2 downloads; refresh still re-fetches; stale times not cached")
+    t("HIGH", cat, "prayer-fetch-backs-off-offline",
+      "_prayer_net_fail_until = time.monotonic() + _PRAYER_NET_BACKOFF_S" in app
+      and app.count('raise RuntimeError("internet lookups paused after a recent failure")') == 2,
+      "after a failed lookup the network isn't retried for a few minutes (no timeout pile-up under the watchdog)")
+
     # v1.16.17: a speaker group that contains a TV is never cast to; a group led
     # by a Nest Hub / smart display still is (Rayyan's "whole house").
     try:

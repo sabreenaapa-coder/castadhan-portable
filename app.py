@@ -4226,7 +4226,20 @@ def scan_twilight_conditions():
         log.info("No persistent twilight detected")
 
 # ---------------- Enhanced Prayer Times with Filtering ----------------
-_prayer_cache = {"date": None, "times": None}
+_prayer_cache = {"date": None, "times": None, "days": {}}
+# v1.16.20: the cache used to hold ONE day. /api/state asks for today and
+# tomorrow, so every call evicted the other day and re-downloaded both — the
+# watchdog's once-a-minute self-probe alone caused ~2,880 internet lookups a
+# day per unit, and during an internet outage each probe could wait on network
+# timeouts longer than the watchdog allows (restart risk). Now several days are
+# kept; setting _prayer_cache["date"] = None (as the refresh paths do) still
+# clears it. After a failed lookup the network is not retried for a few
+# minutes, so nothing waits on timeouts minute after minute.
+_prayer_cache_lock = threading.Lock()
+_PRAYER_CACHE_DAYS = 4
+_PRAYER_NET_BACKOFF_S = 240
+_prayer_net_fail_until = 0.0
+_prayer_fetch_state = threading.local()   # .cacheable: False when only stale times were available
 
 def apply_high_latitude_overrides(raw_times: dict, target_date: date) -> dict:
     """
@@ -4394,9 +4407,12 @@ def _apply_isha_max_cap(times: dict) -> dict:
 
 def fetch_prayer_times(target_date: date) -> dict:
     """Fetch prayer times using coordinates with circuit breaker fallback"""
-    global _last_successful_times
+    global _last_successful_times, _prayer_net_fail_until
+    _prayer_fetch_state.cacheable = True
 
     try:
+        if time.monotonic() < _prayer_net_fail_until:
+            raise RuntimeError("internet lookups paused after a recent failure")
         # Use coordinate-based API for better accuracy
         # v1.16.17: noon on the target date IN THE UNIT'S TIMEZONE. strftime("%s")
         # used the Pi's system zone (Europe/London on every image), so a US unit
@@ -4442,6 +4458,8 @@ def fetch_prayer_times(target_date: date) -> dict:
         
         # Try fallback to city-based API
         try:
+            if time.monotonic() < _prayer_net_fail_until:
+                raise RuntimeError("internet lookups paused after a recent failure")
             dmy = target_date.strftime("%d-%m-%Y")
             url = (f"https://api.aladhan.com/v1/timingsByCity/{quote(dmy)}"
                    f"?city={quote(CITY)}&country={quote(COUNTRY)}&method=2")
@@ -4460,6 +4478,8 @@ def fetch_prayer_times(target_date: date) -> dict:
             
         except Exception as e2:
             log.error(f"Fallback prayer API also failed: {e2}")
+            if time.monotonic() >= _prayer_net_fail_until:
+                _prayer_net_fail_until = time.monotonic() + _PRAYER_NET_BACKOFF_S
             # v1.16.17: the saved two-month calendar holds the exact times.
             try:
                 cal = _calendar_times_for(target_date)
@@ -4483,6 +4503,7 @@ def fetch_prayer_times(target_date: date) -> dict:
                 return _last_successful_times["times"]
             elif _last_successful_times["times"]:
                 log.warning("Using stale cached prayer times (date mismatch)")
+                _prayer_fetch_state.cacheable = False   # wrong day: don't keep it
                 return _last_successful_times["times"]
             else:
                 # No cache available, re-raise
@@ -4585,11 +4606,24 @@ def schedule_prayer_calendar_refresh():
 
 
 def get_times_for(d: date) -> dict:
-    """Get prayer times for specific date with caching"""
-    if _prayer_cache["date"] != d:
-        _prayer_cache["times"] = fetch_prayer_times(d)
-        _prayer_cache["date"] = d
-    return _prayer_cache["times"]
+    """Get prayer times for a date. v1.16.20: keeps the last few days, so asking
+    for today and tomorrow in turn doesn't re-download either."""
+    with _prayer_cache_lock:
+        days = _prayer_cache.setdefault("days", {})
+        if _prayer_cache["date"] is None:
+            days.clear()                 # a refresh path asked for fresh times
+        if d in days:
+            return days[d]
+    times = fetch_prayer_times(d)
+    with _prayer_cache_lock:
+        if getattr(_prayer_fetch_state, "cacheable", True):
+            days = _prayer_cache.setdefault("days", {})
+            days[d] = times
+            for old in sorted(days)[:-_PRAYER_CACHE_DAYS]:
+                days.pop(old, None)
+            _prayer_cache["date"] = d
+            _prayer_cache["times"] = times
+    return times
 
 def parse_hhmm(hhmm: str, base_day: date) -> datetime:
     """Parse HH:MM time string to datetime - DST safe"""
