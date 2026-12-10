@@ -11,10 +11,19 @@ on:
     # second queues behind the first and exits at once if already decided.
     - cron: "17 13 * * *"   # 16:17 Makkah
     - cron: "37 15 * * *"   # 18:37 Makkah
+    # Plan B: keep listening for the owner's Telegram correction through the
+    # night (each start exits at once unless a result was sent tonight).
+    - cron: "47 19 * * *"
+    - cron: "47 22 * * *"
+    - cron: "47 1 * * *"
   workflow_dispatch:
     inputs:
       selftest:
         description: "Only check the X key (reads 5 posts, about $0.025)"
+        type: boolean
+        default: false
+      telegram_test:
+        description: "Only send a test message to the owner's Telegram"
         type: boolean
         default: false
 
@@ -35,6 +44,9 @@ jobs:
         env:
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
           MOONWATCH_SELFTEST: ${{ inputs.selftest }}
+          MOONWATCH_TELEGRAM_TEST: ${{ inputs.telegram_test }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python3 -I moon/moonwatch.py
       - name: Decision rule still passes the past evenings
         if: always()

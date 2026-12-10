@@ -117,8 +117,54 @@ def run():
                     N("Ramadan moon not sighted in Saudi Arabia; Ramadan to begin Thursday", "Saudi Gazette")], date(2026, 2, 17), 9)
     print(("PASS" if clash is None else "FAIL") + "  sources that disagree do not decide")
     fails += clash is not None
+    fails += telegram_checks()
     print(f"\n{'ALL PASS' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
+
+
+def telegram_checks() -> int:
+    """Plan B: the owner's Telegram answer rewrites moon.json — offline, nothing sent or pushed."""
+    import moonwatch as mw
+    import tempfile
+    os.environ["MOONWATCH_NO_PUSH"] = "1"
+    os.environ["MOONWATCH_NO_TELEGRAM"] = "1"
+    os.environ["TELEGRAM_CHAT_ID"] = "555"
+    real_file = mw.MOON_FILE
+    mw.MOON_FILE = os.path.join(tempfile.mkdtemp(), "moon.json")
+    fails = 0
+    try:
+        w = date(2027, 2, 7)
+        state = {"schema": 1, "months": {"1448-09": {"start": "2027-02-08", "seen": True, "watch_evening": "2027-02-07",
+                                                     "basis": "trusted account", "sources": []}},
+                 "telegram": {"key": "1448-09", "target": 9, "year": 1448, "watch_evening": "2027-02-07",
+                              "sent_unix": 100, "listen_until": "2027-02-08T04:00:00Z", "done": False}}
+        cb = lambda chat, data: {"update_id": 1, "callback_query": {"id": "c", "data": data,
+                                                                    "message": {"date": 100, "chat": {"id": chat}}}}
+        msg = lambda chat, text, when=200: {"update_id": 2, "message": {"date": when, "text": text, "chat": {"id": chat}}}
+        checks = [
+            ("button from the owner is read", mw._parse_answer(cb(555, "mw|1448-09|notseen"), "1448-09")[0] == "notseen"),
+            ("button from someone else is ignored", mw._parse_answer(cb(999, "mw|1448-09|notseen"), "1448-09")[0] is None),
+            ("button for another month is ignored", mw._parse_answer(cb(555, "mw|1448-10|seen"), "1448-09")[0] is None),
+            ("a typed 'Not seen' is read", mw._parse_answer(msg(555, "Not seen."), "1448-09")[0] == "notseen"),
+            ("a typed message from someone else is ignored", mw._parse_answer(msg(999, "seen"), "1448-09")[0] is None),
+        ]
+        mw.apply_owner_answer(state, "notseen")
+        e = state["months"]["1448-09"]
+        checks.append(("'not seen' moves the start to the day after next",
+                       e["start"] == "2027-02-09" and e["seen"] is False and "owner" in e["basis"]))
+        mw.apply_owner_answer(state, "seen")
+        checks.append(("'seen' moves it back to the next day", state["months"]["1448-09"]["start"] == "2027-02-08"))
+        mw.apply_owner_answer(state, "ok")
+        checks.append(("'that's right' stops the listening", state["telegram"]["done"] is True))
+        checks.append(("a confirmed result no longer listens", not mw._listen_window_open(state)))
+        for name, ok in checks:
+            print(("PASS" if ok else "FAIL") + "  telegram: " + name)
+            fails += not ok
+    finally:
+        mw.MOON_FILE = real_file
+        for k in ("MOONWATCH_NO_PUSH", "MOONWATCH_NO_TELEGRAM", "TELEGRAM_CHAT_ID"):
+            os.environ.pop(k, None)
+    return fails
 
 
 if __name__ == "__main__":

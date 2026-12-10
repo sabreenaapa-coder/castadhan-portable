@@ -1576,48 +1576,90 @@ def L17_tv_and_retry():
     t("CRITICAL", cat, "moonwatch-replays-past-evenings", mw_ok,
       "the cloud decision rule gets 2023–2026's announcement evenings right and ignores progress updates")
 
-    # v1.16.22: the spoken moon announcement plays once, after the next adhan,
-    # only on the evening of a real announcement.
+    # v1.16.23: the spoken moon announcement plays as it arrives, then just before
+    # the Maghrib and Isha adhans of that day — only on the announcement evening.
     try:
         import ast, tempfile, threading as _th
-        from datetime import date as _d, datetime as _dt
+        from datetime import date as _d, datetime as _dt, timedelta as _td
         from typing import Optional as _Opt
         tree = ast.parse(app)
         _tmp = tempfile.mkdtemp()
         _root = os.path.join(_tmp, "root"); os.makedirs(os.path.join(_root, "audio"))
-        ns = {"os": os, "json": __import__("json"), "date": _d, "Optional": _Opt, "ROOT": _root,
-              "_MOON_PENDING_FILE": os.path.join(_tmp, "moon_pending.json"), "_moon_pending_lock": _th.Lock(),
-              "RULES": {"moon_announcement": True}, "_ensure_moon_clips": lambda: None,
-              "now_local": lambda: _dt(2027, 2, 7, 17, 30),
+        _clock = {"now": _dt(2027, 2, 7, 15, 10)}
+        _played = []
+
+        class _Job:
+            def __init__(s2, id, run, fn=None, kw=None):
+                s2.id, s2.next_run_time, s2.fn, s2.kw = id, run, fn, kw or {}
+
+        class _Sched:
+            def __init__(s2): s2.jobs = {}
+            def add_job(s2, fn, trig, kwargs=None, id=None, **k): s2.jobs[id] = _Job(id, trig.run_date, fn, kwargs)
+            def get_job(s2, id): return s2.jobs.get(id)
+            def get_jobs(s2): return list(s2.jobs.values())
+
+        class _DT:
+            def __init__(s2, run_date): s2.run_date = run_date
+        _sched = _Sched()
+        _sched.jobs["adhan_Maghrib"] = _Job("adhan_Maghrib", _dt(2027, 2, 7, 17, 20))
+        _sched.jobs["adhan_Isha"] = _Job("adhan_Isha", _dt(2027, 2, 7, 18, 50))
+        ns = {"os": os, "json": __import__("json"), "date": _d, "datetime": _dt, "timedelta": _td, "Optional": _Opt,
+              "ROOT": _root, "_MOON_PENDING_FILE": os.path.join(_tmp, "moon_pending.json"),
+              "_moon_pending_lock": _th.Lock(), "RULES": {"moon_announcement": True},
+              "_ensure_moon_clips": lambda: None, "now_local": lambda: _clock["now"], "sched": _sched,
+              "DateTrigger": _DT, "_audio_duration_seconds": lambda f: 25.0, "_scheduler_held": lambda: False,
+              "shutdown_event": _th.Event(),
+              "_play_to_targets": lambda clip, **k: _played.append((clip, k.get("prayer_name"))),
               "log": type("L", (), {k: staticmethod(lambda *a: None) for k in ("info", "warning", "error")})}
+        names = ("_moon_clip_ready", "_moon_pending_read", "_moon_pending_write", "_moon_queue_announcement",
+                 "_moon_pending_today", "_moon_schedule_pre_adhan", "play_moon_slot")
         for n in tree.body:
-            if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "MOON_CLIPS" for t in n.targets):
+            if isinstance(n, ast.Assign) and any(getattr(t, "id", "") in ("MOON_CLIPS", "_moon_last_adhan_at",
+                                                                         "_MOON_ADHAN_GAP") for t in n.targets):
                 exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
-            if isinstance(n, ast.FunctionDef) and n.name in ("_moon_clip_ready", "_moon_pending_read", "_moon_pending_write",
-                                                             "_moon_queue_announcement", "_moon_announcement_take"):
+            if isinstance(n, ast.FunctionDef) and n.name in names:
                 exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
         for c in ns["MOON_CLIPS"].values():
             with open(os.path.join(_root, c), "wb") as f:
                 f.write(b"x" * 20000)
         today = _d(2027, 2, 7)
-        q, take = ns["_moon_queue_announcement"], ns["_moon_announcement_take"]
+        q, slot = ns["_moon_queue_announcement"], ns["play_moon_slot"]
         seen = {"month": 9, "seen": True, "start": _d(2027, 2, 8), "watch_evening": "2027-02-07", "basis": "trusted account"}
         q("1448-09", dict(seen, basis="default: no announcement found"), today)
-        no_default = take("Maghrib") is None
+        no_default = "moon_receipt" not in _sched.jobs and not _played
         q("1448-09", seen, today)
-        test_skipped = take("TEST") is None
-        first = take("Maghrib") == "audio/moon_ramadan_seen.mp3"
-        once = take("Isha") is None
-        q("1448-09", seen, today)                                    # same news again: still once
-        still_once = take("Isha") is None
-        q("1448-10", {"month": 10, "seen": False, "start": _d(2027, 3, 10), "watch_evening": "2027-03-07",
-                      "basis": "two news outlets"}, today)              # arrived a day late: silent
-        late_silent = take("Fajr") is None
-        moon_ann_ok = no_default and test_skipped and first and once and still_once and late_silent
+        jobs_ok = all(j in _sched.jobs for j in ("moon_receipt", "moon_pre_Maghrib", "moon_pre_Isha")) and \
+            _sched.jobs["moon_pre_Maghrib"].next_run_time < _dt(2027, 2, 7, 17, 20) and \
+            _sched.jobs["moon_pre_Isha"].next_run_time < _dt(2027, 2, 7, 18, 50)
+        slot("receipt"); slot("receipt")
+        receipt_once = _played == [("audio/moon_ramadan_seen.mp3", None)]
+        _clock["now"] = _dt(2027, 2, 7, 17, 19); slot("Maghrib")
+        _clock["now"] = _dt(2027, 2, 7, 18, 49); slot("Isha"); slot("Isha")
+        three = [p[1] for p in _played] == [None, "Maghrib", "Isha"]
+        # a correction (not seen) starts again with the other clip
+        _clock["now"] = _dt(2027, 2, 7, 19, 30)
+        q("1448-09", dict(seen, seen=False, start=_d(2027, 2, 9), basis="corrected by the owner on Telegram"), today)
+        slot("receipt")
+        corrected = _played[-1][0] == "audio/moon_ramadan_not_seen.mp3"
+        # a day late: silent
+        n_before = len(_played)
+        _clock["now"] = _dt(2027, 2, 8, 9, 0)
+        q("1448-10", {"month": 10, "seen": True, "start": _d(2027, 3, 9), "watch_evening": "2027-02-07",
+                      "basis": "two news outlets"}, _d(2027, 2, 8))
+        slot("receipt"); slot("Maghrib")
+        late_silent = len(_played) == n_before
+        # arriving during an adhan waits for it
+        _played.clear()
+        ns["_moon_pending_write"]({"key": "x", "clip": "audio/moon_shawwal_seen.mp3", "watch_evening": "2027-02-08", "played": {}})
+        ns["_moon_last_adhan_at"] = _dt(2027, 2, 8, 8, 58)
+        ns["play_moon_slot"].__globals__["_moon_last_adhan_at"] = _dt(2027, 2, 8, 8, 58)
+        slot("receipt")
+        waits = not _played and _sched.jobs["moon_receipt"].next_run_time == _dt(2027, 2, 8, 9, 4)
+        moon_ann_ok = no_default and jobs_ok and receipt_once and three and corrected and late_silent and waits
     except Exception:
         moon_ann_ok = False
-    t("CRITICAL", cat, "moon-announcement-once-on-its-evening", moon_ann_ok,
-      "plays once after the next adhan on the announcement evening; never for the default, a test adhan, or a day late")
+    t("CRITICAL", cat, "moon-announcement-on-receipt-and-before-maghrib-isha", moon_ann_ok,
+      "plays as it arrives and before Maghrib and Isha that day; a correction replays; never the default or a day late; waits for an adhan")
     try:
         import importlib.util as _ilu
         from datetime import datetime as _dt2
@@ -1667,9 +1709,9 @@ def L17_tv_and_retry():
     t("HIGH", cat, "dashboard-hijri-follows-announcement",
       '@app.route("/api/hijri"' in app and "fetch('/api/hijri')" in _con and "api.aladhan.com/v1/gToH" not in _con,
       "the dashboard and clock show the unit's Hijri date, so a Saudi announcement changes it")
-    t("HIGH", cat, "takbeeraat-waits-for-announcement",
-      "adhan_len + 0.5 + dua_len + moon_len" in app,
-      "on Eid eve the takbeeraat start after the adhan, the dua and the announcement — no overlap")
+    t("HIGH", cat, "moon-announcement-survives-day-rebuild",
+      "_moon_schedule_pre_adhan()  # v1.16.23" in app,
+      "rebuilding the day (config save, restart, midnight) keeps the before-Maghrib/Isha announcement")
 
     # v1.16.17: a speaker group that contains a TV is never cast to; a group led
     # by a Nest Hub / smart display still is (Rayyan's "whole house").

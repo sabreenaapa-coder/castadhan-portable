@@ -97,3 +97,20 @@ Limits of this test:
 - To test a new key without saving it anywhere: `zsh moon/test_x_key.sh`.
 - To test the saved key on GitHub: `gh workflow run moonwatch.yml -f selftest=true`.
 
+
+## Plan B: the owner checks it on Telegram (v1.16.23)
+
+Every result, the "no announcement found" default, and a night with no result
+at all is sent to the owner on Telegram with three buttons: **That's right**,
+**Seen** and **Not seen** (typing "seen" or "not seen" works too). A correction
+rewrites `moon.json`; units pick it up within about 10 minutes, fix suhoor if
+needed, and play the corrected announcement. The watcher listens until 04:00
+UTC the next morning (extra starts at 19:47, 22:47 and 01:47 UTC). Only
+messages from `TELEGRAM_CHAT_ID` count.
+
+Setup, once: add the `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` repository
+secrets, then check with `gh workflow run moonwatch.yml -f telegram_test=true`.
+
+On the units, the announcement plays as soon as it arrives (waiting for an
+adhan in progress), then again just before that evening's Maghrib and Isha
+adhans.

@@ -14,6 +14,11 @@ Sources (all optional except that at least one must answer):
     Google News filtered to those and other Gulf outlets) — free. Two
     different outlets must agree.
 
+Plan B — Telegram: every result (and "nothing found") is sent to the owner
+with buttons. Tapping "Seen" / "Not seen" (or replying with those words)
+rewrites moon.json, and every unit follows within about 10 minutes. Needs the
+TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID secrets; without them it is skipped.
+
 Standard library only. Exit code is non-zero when a watch evening ends with
 no decision at all, so GitHub emails the repo owner.
 """
@@ -27,6 +32,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
@@ -345,6 +351,165 @@ def save_and_push(state: dict, message: str) -> None:
     raise RuntimeError("git push failed")
 
 
+# ---------------- Plan B: Telegram to the owner, who can correct it ----------------
+RUN_STARTED = time.monotonic()
+RUN_BUDGET_S = 330 * 60            # the job's timeout is 350 minutes
+LISTEN_UNTIL_UTC_HOUR = 4          # listen until 04:00 UTC the morning after the watch evening
+
+
+def _tg(method: str, payload: dict, timeout: int = 70):
+    tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(), os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not chat or os.environ.get("MOONWATCH_NO_TELEGRAM"):
+        return None
+    req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/{method}",
+                                 data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except Exception as e:                                  # never print the URL (it holds the token)
+        print(f"Telegram {method} failed: {type(e).__name__}: {getattr(e, 'code', '')}", file=sys.stderr)
+        return None
+
+
+def _chat_id() -> str:
+    return os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+
+
+def _fmt(d: date) -> str:
+    return f"{d:%A} {d.day} {d:%B %Y}"
+
+
+def telegram_ask(state: dict, key: str, target: int, year: int, watch_day: date, entry: dict | None) -> bool:
+    """Send the result (or 'nothing found') with correction buttons; remember to listen."""
+    seen_start, not_seen_start = watch_day + timedelta(days=1), watch_day + timedelta(days=2)
+    name = MONTH_NAME[target]
+    if entry and not str(entry.get("basis", "")).startswith("default"):
+        head = (f"🌙 {name} {year}: Saudi Arabia says the crescent was "
+                f"{'SEEN' if entry['seen'] else 'NOT seen'}.\n{name} begins {_fmt(date.fromisoformat(entry['start']))}.\n"
+                f"Source: {entry.get('basis', '')}\n\nAll CastAdhan units are following this now.")
+    elif entry:
+        head = (f"⚠️ {name} {year}: no Saudi announcement found tonight, so units assume the month "
+                f"completes 30 days — {name} begins {_fmt(not_seen_start)}.")
+    else:
+        head = f"⚠️ {name} {year}: the moon watch found no Saudi announcement tonight. Units are unchanged."
+    text = head + "\n\nIf this is wrong, tap the right answer (or reply \"seen\" or \"not seen\")."
+    kb = {"inline_keyboard": [
+        [{"text": "✅ That's right", "callback_data": f"mw|{key}|ok"}],
+        [{"text": f"🌙 Seen — begins {seen_start:%a %d %b}", "callback_data": f"mw|{key}|seen"}],
+        [{"text": f"☁️ Not seen — begins {not_seen_start:%a %d %b}", "callback_data": f"mw|{key}|notseen"}]]}
+    r = _tg("sendMessage", {"chat_id": _chat_id(), "text": text, "reply_markup": kb})
+    if not r or not r.get("ok"):
+        return False
+    until = datetime.combine(watch_day + timedelta(days=1), datetime.min.time(), timezone.utc) \
+        + timedelta(hours=LISTEN_UNTIL_UTC_HOUR)
+    state["telegram"] = {"key": key, "target": target, "year": year, "watch_evening": watch_day.isoformat(),
+                         "sent_unix": int(r["result"]["date"]),
+                         "listen_until": until.strftime("%Y-%m-%dT%H:%M:%SZ"), "done": False}
+    return True
+
+
+def apply_owner_answer(state: dict, answer: str) -> str:
+    """'ok' | 'seen' | 'notseen' → change moon.json (except ok) and return the reply text."""
+    t = state["telegram"]
+    key, target, watch_day = t["key"], t["target"], date.fromisoformat(t["watch_evening"])
+    name = MONTH_NAME[target]
+    if answer == "ok":
+        t["done"] = True
+        if key in state["months"]:
+            state["months"][key]["confirmed_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_and_push(state, f"moon: owner confirmed {name} {t['year']}")
+        return "✅ Thanks — keeping it as it is."
+    seen = answer == "seen"
+    start = watch_day + timedelta(days=1 if seen else 2)
+    old = state["months"].get(key)
+    if old and old.get("seen") == seen and old.get("start") == start.isoformat() \
+            and not str(old.get("basis", "")).startswith("default"):
+        return f"That's already what the units have: {name} begins {_fmt(start)}."
+    state["months"][key] = {"start": start.isoformat(), "seen": seen, "watch_evening": watch_day.isoformat(),
+                            "basis": "corrected by the owner on Telegram", "sources": [],
+                            "decided_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    save_and_push(state, f"moon: owner correction — {name} {t['year']} begins {start} "
+                         f"({'seen' if seen else 'not seen'})")
+    return (f"✏️ Corrected: crescent {'seen' if seen else 'not seen'}, {name} begins {_fmt(start)}.\n"
+            f"Units pick this up within about 10 minutes and announce it.")
+
+
+def _parse_answer(upd: dict, key: str):
+    """(answer, callback_id) from one Telegram update, only from the owner's chat."""
+    cq = upd.get("callback_query")
+    if cq:
+        chat = str(((cq.get("message") or {}).get("chat") or {}).get("id", ""))
+        parts = str(cq.get("data", "")).split("|")
+        if chat == _chat_id() and len(parts) == 3 and parts[0] == "mw" and parts[1] == key \
+                and parts[2] in ("ok", "seen", "notseen"):
+            return parts[2], cq.get("id")
+        return None, cq.get("id")
+    m = upd.get("message") or {}
+    if str((m.get("chat") or {}).get("id", "")) != _chat_id():
+        return None, None
+    txt = re.sub(r"[^a-z ]", "", str(m.get("text", "")).lower()).strip()
+    if txt in ("not seen", "notseen", "not sighted"):
+        return "notseen", None
+    if txt in ("seen", "sighted"):
+        return "seen", None
+    if txt in ("ok", "correct", "thats right", "yes"):
+        return "ok", None
+    return None, None
+
+
+def telegram_listen(state: dict) -> None:
+    """Wait for the owner's answer until the listen window or this run's budget ends."""
+    t = state.get("telegram") or {}
+    if not t or t.get("done"):
+        return
+    until = datetime.strptime(t["listen_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    offset = t.get("offset")
+    print(f"Listening for the owner's answer until {t['listen_until']}")
+    while datetime.now(timezone.utc) < until and time.monotonic() - RUN_STARTED < RUN_BUDGET_S:
+        payload = {"timeout": 50, "allowed_updates": ["callback_query", "message"]}
+        if offset:
+            payload["offset"] = offset
+        r = _tg("getUpdates", payload)
+        if not r or not r.get("ok"):
+            time.sleep(30)
+            continue
+        for upd in r.get("result", []):
+            offset = upd["update_id"] + 1
+            when = (upd.get("callback_query") or {}).get("message", {}).get("date") \
+                if upd.get("callback_query") else (upd.get("message") or {}).get("date", 0)
+            answer, cb = _parse_answer(upd, t["key"])
+            if cb:
+                _tg("answerCallbackQuery", {"callback_query_id": cb})
+            if not answer or (not upd.get("callback_query") and int(when or 0) < t["sent_unix"]):
+                continue
+            t["offset"] = offset
+            reply = apply_owner_answer(state, answer)
+            _tg("sendMessage", {"chat_id": _chat_id(), "text": reply})
+            print(f"Owner answered: {answer}")
+            if t.get("done"):
+                break
+        t["offset"] = offset
+        if t.get("done"):
+            break
+    if offset:                                   # tell Telegram these are handled
+        _tg("getUpdates", {"offset": offset, "timeout": 0}, timeout=15)
+
+
+def _listen_window_open(state: dict) -> bool:
+    t = state.get("telegram") or {}
+    if not t or t.get("done"):
+        return False
+    until = datetime.strptime(t["listen_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) < until
+
+
+def telegram_test() -> int:
+    r = _tg("sendMessage", {"chat_id": _chat_id(), "text": "🌙 Moon watch test: Telegram works. "
+                            "On announcement evenings you'll get the result here, with buttons to correct it."})
+    print("Telegram test:", "sent" if r and r.get("ok") else "FAILED (check the two secrets)")
+    return 0 if r and r.get("ok") else 1
+
+
 def selftest() -> int:
     """One cheap X API call (5 posts, about $0.025) to prove the key works."""
     if not os.environ.get("X_BEARER_TOKEN"):
@@ -379,6 +544,8 @@ def selftest() -> int:
 def main() -> int:
     if os.environ.get("MOONWATCH_SELFTEST") == "true":
         return selftest()
+    if os.environ.get("MOONWATCH_TELEGRAM_TEST") == "true":
+        return telegram_test()
     now = datetime.now(timezone.utc)
     makkah_today = now.astimezone(MAKKAH).date()
     state = load_state()
@@ -387,6 +554,11 @@ def main() -> int:
     if makkah_today.day == 1 and not state.get("heartbeat_utc", "").startswith(now.strftime("%Y-%m")):
         state["heartbeat_utc"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         save_and_push(state, "chore(moon): monthly heartbeat")
+
+    # Plan B: a result was sent to the owner tonight — keep listening for a correction.
+    if _listen_window_open(state):
+        telegram_listen(state)
+        return 0
 
     day, month, year = hijri_for(makkah_today)
     if month not in WATCH or day not in (28, 29, 30):
@@ -412,6 +584,9 @@ def main() -> int:
             save_and_push(state, f"moon: {MONTH_NAME[target]} {year} begins {d['start']} "
                                  f"({'seen' if d['seen'] else 'not seen'}; {d['basis']})")
             print(json.dumps(d, indent=2, ensure_ascii=False))
+            if telegram_ask(state, key, target, year, makkah_today, d):
+                save_and_push(state, "moon: result sent to the owner on Telegram")
+                telegram_listen(state)
             return 0
         t = datetime.now(timezone.utc)
         if may_default and seen_any_session and (t.hour, t.minute) >= DEFAULT_AT_UTC:
@@ -421,9 +596,17 @@ def main() -> int:
             state["months"][key] = d
             save_and_push(state, f"moon: {MONTH_NAME[target]} {year} begins {d['start']} (default — no announcement found)")
             print("No announcement found — wrote the 30-day default", file=sys.stderr)
-            return 1   # still alert the owner
+            if telegram_ask(state, key, target, year, makkah_today, d):
+                save_and_push(state, "moon: default sent to the owner on Telegram")
+                telegram_listen(state)
+                return 0
+            return 1   # no Telegram: GitHub's failure email is the alert
         if (t.hour, t.minute) >= STOP_AT_UTC:
             print("Watch ended with no decision", file=sys.stderr)
+            if may_default and telegram_ask(state, key, target, year, makkah_today, None):
+                save_and_push(state, "moon: no result — asked the owner on Telegram")
+                telegram_listen(state)
+                return 0
             return 1 if may_default else 0
         time.sleep(POLL_SECONDS)
 
