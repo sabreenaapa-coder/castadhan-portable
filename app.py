@@ -4820,18 +4820,47 @@ def _load_moon_file():
 
 
 def moon_override_for(d: date) -> Optional[dict]:
-    """Hijri date for civil day d from an announced month start, or None.
-    Covers 30 days from the start: with no later announcement the month is
-    taken to complete 30 days."""
+    """Hijri date for civil day d from a Saudi announcement on file, or None.
+    - The watch evening itself is the 29th of the month before.
+    - "Not seen": the next day is the 30th of the month before.
+    - From the announced start: day 1, 2, ... for 30 days (with no later
+      announcement the month is taken to complete 30 days)."""
     best = None
     for e in _moon_months.values():
         n = (d - e["start"]).days
         if 0 <= n < 30 and (best is None or e["start"] > best[0]["start"]):
             best = (e, n)
-    if not best:
-        return None
-    e, n = best
-    return {"day": n + 1, "month": e["month"], "year": e["year"]}
+    if best:
+        e, n = best
+        return {"day": n + 1, "month": e["month"], "year": e["year"]}
+    for e in _moon_months.values():
+        try:
+            watch = date.fromisoformat(e.get("watch_evening") or "")
+        except ValueError:
+            continue
+        if d == watch:
+            return {"day": 29, "month": e["month"] - 1, "year": e["year"]}
+        if d == watch + timedelta(days=1) and e["start"] == watch + timedelta(days=2):
+            return {"day": 30, "month": e["month"] - 1, "year": e["year"]}
+    return None
+
+
+HIJRI_MONTHS = ["Muḥarram", "Ṣafar", "Rabīʿ al-awwal", "Rabīʿ al-thānī", "Jumādá al-ūlá",
+                "Jumādá al-ākhirah", "Rajab", "Shaʿbān", "Ramaḍān", "Shawwāl",
+                "Dhū al-Qaʿdah", "Dhū al-Ḥijjah"]
+
+
+@app.route("/api/hijri", methods=["GET"])
+def api_hijri():
+    """v1.16.23: today's Hijri date as this unit uses it — a Saudi announcement on
+    file wins over the calculated calendar. The dashboard and clock show this."""
+    d = now_local().date()
+    h = _hijri_from_gregorian_day(d)
+    if not h:
+        return jsonify({"ok": False}), 503
+    return jsonify({"ok": True, "date": d.isoformat(), "day": h["day"], "month": h["month"],
+                    "year": h["year"], "month_name": HIJRI_MONTHS[h["month"] - 1],
+                    "source": "saudi announcement" if moon_override_for(d) else "calendar"})
 
 
 def refresh_moon_announcements():

@@ -2270,20 +2270,13 @@ function updateHands(){
 
 /* ---------------------- hijri ---------------------- */
 // D1 FIX (2026-05-23): Aladhan API requires DD-MM-YYYY, was sending ISO YYYY-MM-DD → 404.
+// v1.16.23: the unit's own Hijri date, so a Saudi moon announcement shows here.
 function updateHijri(){
-  const today = new Date();
-  const dd   = String(today.getDate()).padStart(2,'0');
-  const mm   = String(today.getMonth()+1).padStart(2,'0');
-  const yyyy = today.getFullYear();
-  const dmy  = `${dd}-${mm}-${yyyy}`;
-  fetch(`https://api.aladhan.com/v1/gToH?date=${dmy}`)
+  fetch('/api/hijri')
     .then(r=>r.json())
-    .then(d=>{
-      const h = d?.data?.hijri;
-      if (!h) { $('hijri').textContent = 'Hijri: --'; return; }
-      // Use translated month name when language is set
-      const monthName = h.month.en;  // TODO: also support Arabic month name for ar locale
-      $('hijri').textContent = `Hijri: ${h.day} ${monthName} ${h.year}`;
+    .then(h=>{
+      if (!h || !h.ok) { $('hijri').textContent = 'Hijri: --'; return; }
+      $('hijri').textContent = `Hijri: ${h.day} ${h.month_name} ${h.year}`;
     })
     .catch(()=>{$('hijri').textContent='Hijri: --';});
 }
@@ -4844,7 +4837,7 @@ window.addEventListener('load', () => {
       }).catch(()=>{});
 
       setInterval(updateHands, 100);
-      setInterval(updateHijri, 86400000);
+      setInterval(updateHijri, 1800000);
       setInterval(refresh, 30000); // Refresh every 30 seconds to update speaker status
       setInterval(updateMoonPhase, 3600000);
       setInterval(updateWeather, 900000);
@@ -5607,17 +5600,15 @@ window.addEventListener('load', () => {
     } catch (e) {}
   }
 
-  /* ---- hijri (aladhan, once) ---- */
+  /* ---- hijri (the unit's own date — follows Saudi moon announcements) ---- */
   let cpHijriShort = '';
   function updateHijri(){
-    const today = serverNow();
-    const dmy = `${pad(today.getDate())}-${pad(today.getMonth() + 1)}-${today.getFullYear()}`;
-    fetch(`https://api.aladhan.com/v1/gToH?date=${dmy}`)
+    fetch('/api/hijri')
       .then(r => r.json())
-      .then(d => {
-        const h = d && d.data && d.data.hijri; if (!h) return;
-        cpHijriShort = `${h.day} ${h.month.en}`;
-        cpHijriFull = `${h.day} ${h.month.en} ${h.year}`;
+      .then(h => {
+        if (!h || !h.ok) return;
+        cpHijriShort = `${h.day} ${h.month_name}`;
+        cpHijriFull = `${h.day} ${h.month_name} ${h.year}`;
         const hs = $cp('cp-hijri-sub'); if (hs) hs.textContent = cpHijriShort;
         updateDateLine(serverNow());
       }).catch(() => {});
@@ -5873,6 +5864,7 @@ window.addEventListener('load', () => {
     updateHijri();
     updateWeather();
     refreshData();
+    setInterval(updateHijri, 1800000);     // picks up a new moon announcement + midnight
     setInterval(tickClock, 1000);          // time + date + countdown
     setInterval(refreshData, 15000);       // state + history + playing
     setInterval(updateWeather, 15 * 60000);// weather

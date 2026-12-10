@@ -1642,6 +1642,31 @@ def L17_tv_and_retry():
         clips_ok = False
     t("HIGH", cat, "moon-announcement-clips-in-repo", clips_ok or not os.path.isdir(os.path.join(SRC_DIR, ".git")),
       "units download the six announcements (and their compatible copies) from the repo")
+    # v1.16.23: the watch evening is the 29th; after "not seen" the next day is the
+    # 30th (no suhoor, no Ramadan by mistake); the dashboard shows the unit's date.
+    try:
+        import ast
+        from datetime import date as _d3, timedelta as _td3
+        from typing import Optional as _O3
+        ns3 = {"date": _d3, "timedelta": _td3, "Optional": _O3}
+        for n in ast.parse(app).body:
+            if isinstance(n, ast.FunctionDef) and n.name == "moon_override_for":
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns3)
+        ns3["_moon_months"] = {"1448-09": {"month": 9, "year": 1448, "start": _d3(2027, 2, 9),
+                                           "watch_evening": "2027-02-07", "seen": False}}
+        f3 = ns3["moon_override_for"]
+        ov_ok = (f3(_d3(2027, 2, 7)) == {"day": 29, "month": 8, "year": 1448}
+                 and f3(_d3(2027, 2, 8)) == {"day": 30, "month": 8, "year": 1448}
+                 and f3(_d3(2027, 2, 9)) == {"day": 1, "month": 9, "year": 1448}
+                 and f3(_d3(2027, 2, 6)) is None)
+    except Exception:
+        ov_ok = False
+    t("CRITICAL", cat, "not-seen-day-stays-in-old-month", ov_ok,
+      "after 'not seen' the next day is the 30th of the old month — no suhoor or Ramadan a day early")
+    _con = open(os.path.join(SRC_DIR, "console.html"), encoding="utf-8").read()
+    t("HIGH", cat, "dashboard-hijri-follows-announcement",
+      '@app.route("/api/hijri"' in app and "fetch('/api/hijri')" in _con and "api.aladhan.com/v1/gToH" not in _con,
+      "the dashboard and clock show the unit's Hijri date, so a Saudi announcement changes it")
     t("HIGH", cat, "takbeeraat-waits-for-announcement",
       "adhan_len + 0.5 + dua_len + moon_len" in app,
       "on Eid eve the takbeeraat start after the adhan, the dua and the announcement — no overlap")
