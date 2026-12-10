@@ -336,7 +336,28 @@ def save_and_push(state: dict, message: str) -> None:
     raise RuntimeError("git push failed")
 
 
+def selftest() -> int:
+    """One cheap X API call (5 posts, about $0.025) to prove the key works."""
+    if not os.environ.get("X_BEARER_TOKEN"):
+        print("X_BEARER_TOKEN is not set", file=sys.stderr)
+        return 1
+    q = urllib.parse.urlencode({"max_results": "5", "tweet.fields": "created_at", "exclude": "retweets,replies"})
+    try:
+        data = json.loads(_get(f"https://api.x.com/2/users/{TRUSTED_X['HaramainInfo']}/tweets?{q}",
+                               {"Authorization": f"Bearer {os.environ['X_BEARER_TOKEN']}"}))
+    except Exception as e:
+        print(f"X API call failed: {e}", file=sys.stderr)
+        return 1
+    posts = data.get("data", [])
+    for t in posts:
+        print(t.get("created_at"), "|", " ".join(t["text"].split())[:90])
+    print(f"X key works: read {len(posts)} posts from @HaramainInfo")
+    return 0 if posts else 1
+
+
 def main() -> int:
+    if os.environ.get("MOONWATCH_SELFTEST") == "true":
+        return selftest()
     now = datetime.now(timezone.utc)
     makkah_today = now.astimezone(MAKKAH).date()
     state = load_state()

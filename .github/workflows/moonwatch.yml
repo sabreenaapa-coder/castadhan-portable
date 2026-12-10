@@ -11,7 +11,12 @@ on:
     # second queues behind the first and exits at once if already decided.
     - cron: "17 13 * * *"   # 16:17 Makkah
     - cron: "37 15 * * *"   # 18:37 Makkah
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      selftest:
+        description: "Only check the X key (reads 5 posts, about $0.025)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -29,6 +34,7 @@ jobs:
       - name: Watch for the announcement
         env:
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+          MOONWATCH_SELFTEST: ${{ inputs.selftest }}
         run: python3 -I moon/moonwatch.py
       - name: Decision rule still passes the past evenings
         if: always()
