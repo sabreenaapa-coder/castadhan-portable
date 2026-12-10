@@ -197,10 +197,11 @@ def _get(url, headers=None, timeout=20):
     # curl, not urllib: some news sites refuse Python's TLS client outright.
     # Headers go in on stdin so a token never shows in the process list.
     cfg = "".join(f'header = "{k}: {v}"\n' for k, v in (headers or {}).items())
-    r = subprocess.run(["curl", "-sSL", "--fail", "--compressed", "-m", str(timeout), "-A", UA, "-K", "-", url],
+    r = subprocess.run(["curl", "-sSL", "--fail-with-body", "--compressed", "-m", str(timeout), "-A", UA, "-K", "-", url],
                        input=cfg, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip()[:200] or f"curl exit {r.returncode}")
+        body = " ".join(r.stdout.split())[:300]
+        raise RuntimeError((r.stderr.strip()[:200] or f"curl exit {r.returncode}") + (f" — {body}" if body else ""))
     return r.stdout
 
 
