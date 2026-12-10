@@ -212,8 +212,12 @@ def _in_window(dt: datetime, watch_day: date) -> bool:
 _x_since = {}
 
 
+def _x_token() -> str:
+    return "".join((os.environ.get("X_BEARER_TOKEN") or "").split())
+
+
 def fetch_x(watch_day: date) -> list[dict]:
-    token = os.environ.get("X_BEARER_TOKEN")
+    token = _x_token()
     if not token:
         return []
     out = []
@@ -341,12 +345,24 @@ def selftest() -> int:
     if not os.environ.get("X_BEARER_TOKEN"):
         print("X_BEARER_TOKEN is not set", file=sys.stderr)
         return 1
+    raw = os.environ["X_BEARER_TOKEN"]
+    tok = _x_token()
+    # Shape only — never the key itself.
+    print(f"key shape: {len(raw)} chars, {len(tok)} after trimming; whitespace inside: "
+          f"{any(c.isspace() for c in raw.strip())}; starts like an X app key: {tok.startswith('AAAAAAAAAAAAAAAAAAAAA')}; "
+          f"contains %: {'%' in tok}")
     q = urllib.parse.urlencode({"max_results": "5", "tweet.fields": "created_at", "exclude": "retweets,replies"})
-    try:
-        data = json.loads(_get(f"https://api.x.com/2/users/{TRUSTED_X['HaramainInfo']}/tweets?{q}",
-                               {"Authorization": f"Bearer {os.environ['X_BEARER_TOKEN']}"}))
-    except Exception as e:
-        print(f"X API call failed: {e}", file=sys.stderr)
+    data, err = None, None
+    for candidate in dict.fromkeys([tok, urllib.parse.unquote(tok)]):
+        try:
+            data = json.loads(_get(f"https://api.x.com/2/users/{TRUSTED_X['HaramainInfo']}/tweets?{q}",
+                                   {"Authorization": f"Bearer {candidate}"}))
+            print("worked with the key " + ("as pasted" if candidate == tok else "URL-decoded"))
+            break
+        except Exception as e:
+            err = e
+    if data is None:
+        print(f"X API call failed: {err}", file=sys.stderr)
         return 1
     posts = data.get("data", [])
     for t in posts:
