@@ -87,3 +87,13 @@ Limits of this test:
 - To turn it on, create an app at console.x.com, buy credit, then add its bearer
   token as the repo secret `X_BEARER_TOKEN` (Settings → Secrets and variables →
   Actions).
+
+**Status (10 Dec 2026):**
+- A developer account exists: app 33726618 under @BibiSabree79499, with $20 credit.
+- The key keeps getting `401 Unauthorized` from X itself. Four keys were tested; each
+  was correctly formed and sent unchanged, from GitHub and from a Mac.
+- X is set aside until X's developer support explains why. Meanwhile the watcher
+  runs on the free sources.
+- To test a new key without saving it anywhere: `zsh moon/test_x_key.sh`.
+- To test the saved key on GitHub: `gh workflow run moonwatch.yml -f selftest=true`.
+
