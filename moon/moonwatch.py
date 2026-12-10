@@ -214,7 +214,11 @@ _x_since = {}
 
 
 def _x_token() -> str:
-    return "".join((os.environ.get("X_BEARER_TOKEN") or "").split())
+    # Copy buttons sometimes URL-encode the key a second time ("%3D" -> "%253D").
+    tok = "".join((os.environ.get("X_BEARER_TOKEN") or "").split())
+    while "%25" in tok:
+        tok = tok.replace("%25", "%")
+    return tok
 
 
 def fetch_x(watch_day: date) -> list[dict]:
@@ -351,7 +355,7 @@ def selftest() -> int:
     # Shape only — never the key itself.
     print(f"key shape: {len(raw)} chars, {len(tok)} after trimming; whitespace inside: "
           f"{any(c.isspace() for c in raw.strip())}; starts like an X app key: {tok.startswith('AAAAAAAAAAAAAAAAAAAAA')}; "
-          f"contains %: {'%' in tok}")
+          f"contains %: {'%' in tok}; was double-encoded: {len(tok) != len(raw.strip())}")
     q = urllib.parse.urlencode({"max_results": "5", "tweet.fields": "created_at", "exclude": "retweets,replies"})
     data, err = None, None
     for candidate in dict.fromkeys([tok, urllib.parse.unquote(tok)]):
