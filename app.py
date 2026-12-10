@@ -264,6 +264,8 @@ DEFAULT_CONFIG = {
         # v1.16.19: the dua after the adhan plays straight after every adhan
         # (all five prayers). On by default; switched off on the Adhan tab.
         'dua_after_adhan': True,
+        # v1.16.22: say the Saudi moon announcement once, after the next adhan.
+        'moon_announcement': True,
         # v1.6.2: 'inclusive' (default) = Fajr 9 → Asr 13 Dhū al-Hijjah
         # 'strict' = 10-12 only (the pre-v1.6.2 behaviour, narrower scholarly view).
         # Doesn't affect Eid al-Fitr — that's always 1 Shawwal except Maghrib.
@@ -3522,7 +3524,7 @@ def _should_play_on_speaker(speaker_name: str, audio_type: str) -> bool:
             return False
     
     # v1.16.19: the dua after the adhan goes wherever the adhan goes.
-    if audio_type == "dua_after_adhan":
+    if audio_type in ("dua_after_adhan", "moon_announcement"):
         audio_type = "adhan"
 
     # Check audio routing configuration
@@ -4864,6 +4866,7 @@ def refresh_moon_announcements():
             log.info(f"🌙 {msg}")
             if e["start"] >= today - timedelta(days=1):      # not for old back-filled entries
                 _telegram_send(f"🌙 CastAdhan ({_site_label()}): {msg}. Schedule follows it.")
+            _moon_queue_announcement(k, e, today)
     except Exception as e:
         if time.monotonic() - _moon_fail_logged_at > 3600:
             log.warning(f"🌙 Could not check Saudi announcements (will keep trying): {e}")
@@ -6629,6 +6632,113 @@ def play_dua_after_adhan_all(target: Optional[str] = None, prayer_name: Optional
                      prayer_name=prayer_name)
 
 
+# ---------------- v1.16.22: the spoken moon announcement ----------------
+# When a Saudi announcement arrives on its own evening, the matching recording
+# plays once, straight after the next adhan (and its dua). The clips say
+# "tomorrow" / "the day after tomorrow", so they only play on the evening of the
+# announcement itself, and never for the "no announcement found" default.
+MOON_CLIPS = {
+    (9, True): "audio/moon_ramadan_seen.mp3",      (9, False): "audio/moon_ramadan_not_seen.mp3",
+    (10, True): "audio/moon_shawwal_seen.mp3",     (10, False): "audio/moon_shawwal_not_seen.mp3",
+    (12, True): "audio/moon_dhulhijjah_seen.mp3",  (12, False): "audio/moon_dhulhijjah_not_seen.mp3",
+}
+_MOON_PENDING_FILE = os.path.join(os.path.dirname(_LAST_TIMES_FILE), "moon_pending.json")
+_moon_pending_lock = threading.Lock()
+
+
+def _moon_clip_ready(rel: str) -> bool:
+    try:
+        return os.path.getsize(os.path.join(ROOT, rel)) > 10000
+    except OSError:
+        return False
+
+
+def _moon_pending_read() -> Optional[dict]:
+    try:
+        with open(_MOON_PENDING_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _moon_pending_write(p: dict):
+    tmp = _MOON_PENDING_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(p, f)
+    os.replace(tmp, _MOON_PENDING_FILE)
+
+
+def _moon_queue_announcement(key: str, e: dict, today: date):
+    """Queue the spoken announcement for a freshly announced month — only on the
+    evening it was announced, and only for a real announcement."""
+    try:
+        if str(e.get("basis", "")).startswith("default"):
+            return
+        if e.get("watch_evening") != today.isoformat() or e["start"] <= today:
+            return
+        clip = MOON_CLIPS.get((e["month"], bool(e.get("seen"))))
+        if not clip:
+            return
+        with _moon_pending_lock:
+            old = _moon_pending_read()
+            if old and old.get("key") == key and old.get("played"):
+                return
+            _moon_pending_write({"key": key, "clip": clip, "watch_evening": e["watch_evening"], "played": False})
+        log.info(f"🌙 Announcement queued: {clip} plays after the next adhan")
+        _ensure_moon_clips()
+    except Exception as ex:
+        log.error(f"Could not queue the moon announcement: {ex}")
+
+
+def _moon_announcement_take(prayer_name: Optional[str]) -> Optional[str]:
+    """The clip to play after this adhan, marking it played; None otherwise."""
+    if not RULES.get("moon_announcement", True) or (prayer_name or "").upper() == "TEST":
+        return None
+    with _moon_pending_lock:
+        p = _moon_pending_read()
+        if not p or p.get("played") or p.get("watch_evening") != now_local().date().isoformat():
+            return None
+        clip = p.get("clip")
+        if not clip or not _moon_clip_ready(clip):
+            log.warning(f"🌙 Moon announcement due but {clip} isn't on this unit yet — skipped")
+            _ensure_moon_clips()
+            return None
+        p["played"] = True
+        _moon_pending_write(p)
+    return clip
+
+
+def play_moon_announcement_all(target: Optional[str] = None, prayer_name: Optional[str] = None,
+                               clip: Optional[str] = None):
+    """Same speakers and volume as the adhan it follows."""
+    if shutdown_event.is_set() or _scheduler_held() or not clip or not _moon_clip_ready(clip):
+        return
+    log.info(f"🌙 Playing the moon announcement after the {prayer_name} adhan: {clip}")
+    _play_to_targets(clip, target=target, audio_type="moon_announcement", prayer_name=prayer_name)
+
+
+def _ensure_moon_clips():
+    """Fetch any missing announcement clip from the repo, one at a time, in the background."""
+    if not RULES.get("moon_announcement", True):
+        return
+    missing = [c for c in MOON_CLIPS.values() if not _moon_clip_ready(c)]
+    if not missing:
+        return
+    with _adhan_lock:
+        if _adhan_downloads.get("moon_clips") == "downloading":
+            return
+        _adhan_downloads["moon_clips"] = "downloading"
+
+    def _run():
+        try:
+            for c in missing:
+                _download_adhan_option({"id": "moon:" + c, "title": os.path.basename(c), "file": c})
+        finally:
+            with _adhan_lock:
+                _adhan_downloads.pop("moon_clips", None)
+    threading.Thread(target=_run, name="moon_clips_download", daemon=True).start()
+
+
 def play_twilight(target: Optional[str] = None):
     """Play twilight reminder that Isha is combined with Maghrib."""
     if shutdown_event.is_set():
@@ -6714,6 +6824,28 @@ def play_adhan_all(target: Optional[str] = None, prayer_name: Optional[str] = No
                 except Exception as e:
                     log.error(f"Failed to schedule the dua after the adhan: {e}")
 
+            # 0b. v1.16.22: the Saudi moon announcement, once, after the dua.
+            moon_len = 0.0
+            moon_clip = _moon_announcement_take(prayer_name) if played else None
+            if moon_clip:
+                a_len = _audio_duration_seconds(adhan_file)
+                if not a_len or a_len < 60:
+                    a_len = 180
+                fire_at = now + timedelta(seconds=a_len + 1.0 + dua_len)
+                try:
+                    sched.add_job(
+                        play_moon_announcement_all,
+                        DateTrigger(run_date=fire_at),
+                        kwargs={"target": target, "prayer_name": prayer_name, "clip": moon_clip},
+                        id=f"moon_announcement_{now.strftime('%Y%m%d%H%M%S')}",
+                        replace_existing=True,
+                        misfire_grace_time=300,
+                    )
+                    moon_len = (_audio_duration_seconds(moon_clip) or 30.0) + 1.0
+                    log.info(f"🌙 Moon announcement scheduled @ {fire_at.strftime('%H:%M:%S')} after the {prayer_name} adhan")
+                except Exception as e:
+                    log.error(f"Failed to schedule the moon announcement: {e}")
+
             # 1. Eid Takbeeraat chaining.
             # v1.6.2: enforce minimum 180s delay (typical adhan length). If
             # _audio_duration_seconds() can't read the mp3 (missing ffprobe /
@@ -6723,7 +6855,7 @@ def play_adhan_all(target: Optional[str] = None, prayer_name: Optional[str] = No
                 adhan_len = _audio_duration_seconds(adhan_file)
                 if not adhan_len or adhan_len < 60:
                     adhan_len = 180  # safe default ≈ 3 min
-                fire_at = now + timedelta(seconds=adhan_len + 0.5 + dua_len)
+                fire_at = now + timedelta(seconds=adhan_len + 0.5 + dua_len + moon_len)
                 try:
                     sched.add_job(
                         play_takbeeraat_all,
@@ -7993,6 +8125,21 @@ def api_adhan_dua():
     return jsonify({"ok": True, "enabled": enabled, "ready": _dua_after_adhan_ready()})
 
 
+@app.route("/api/moon/announcement", methods=["POST"])
+def api_moon_announcement():
+    data = request.get_json(silent=True) or {}
+    if "enabled" not in data:
+        return jsonify({"ok": False, "error": "send {enabled: true|false}"}), 400
+    enabled = bool(data.get("enabled"))
+    with _state_lock:
+        RULES["moon_announcement"] = enabled
+    _save_config_yaml(CFG)
+    log.info(f"🌙 Spoken moon announcement turned {'on' if enabled else 'off'}")
+    if enabled:
+        _ensure_moon_clips()
+    return jsonify({"ok": True, "enabled": enabled})
+
+
 @app.route("/api/adhan/options", methods=["GET"])
 def api_adhan_options():
     out = []
@@ -8019,7 +8166,10 @@ def api_adhan_options():
                     "pending": pending,
                     "dua": {"enabled": bool(RULES.get("dua_after_adhan", True)),
                             "file": DUA_AFTER_ADHAN_FILE, "ready": dua_ready,
-                            "status": "ready" if dua_ready else (dua_dl or "not downloaded")}})
+                            "status": "ready" if dua_ready else (dua_dl or "not downloaded")},
+                    "moon": {"enabled": bool(RULES.get("moon_announcement", True)),
+                             "ready": all(_moon_clip_ready(c) for c in MOON_CLIPS.values()),
+                             "sample": MOON_CLIPS[(9, True)]}})
 
 
 @app.route("/api/adhan/select", methods=["POST"])
@@ -8813,6 +8963,11 @@ def ensure_initialized():
         _ensure_dua_after_adhan_file()
     except Exception as e:
         log.error(f"Could not start the dua download: {e}")
+    # v1.16.22: and the six moon-announcement recordings.
+    try:
+        _ensure_moon_clips()
+    except Exception as e:
+        log.error(f"Could not start the moon-announcement download: {e}")
 
     # v1.9.8: kick off the scheduled_audio (Quran Programs) download worker
     # before the scheduler starts, so any enabled-but-not-yet-downloaded

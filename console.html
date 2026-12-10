@@ -1355,6 +1355,17 @@ body.cp-playing .cp-now{display:flex;}
             Same speakers and volume as the adhan. It doesn't play after a test adhan.
           </small>
         </div>
+        <div class="control-group">
+          <h4>🌙 Moon announcement</h4>
+          <div class="setting-item checkbox">
+            <input type="checkbox" id="moon-ann-enabled" onchange="onMoonAnnChange()">
+            <label for="moon-ann-enabled"><strong>Announce when Saudi Arabia sights the moon</strong></label>
+            <button class="control-btn" onclick="previewMoonAnn()" title="Listen here" style="margin-left:8px;">▶</button>
+          </div>
+          <small id="moon-ann-status" style="display:block;color:#888;margin-top:4px;font-size:.8em;">
+            For Ramadan, Eid al-Fitr and Dhul Hijjah. Plays once, after the first adhan following the announcement.
+          </small>
+        </div>
       </div>
     </div>
 
@@ -2726,6 +2737,8 @@ async function loadAdhanChoices() {
       else if (d.enabled && !d.ready) ds.textContent = "The dua isn't on this unit yet. It downloads by itself when the internet is available.";
       else ds.textContent = "Same speakers and volume as the adhan. It doesn't play after a test adhan.";
     }
+    const m = j.moon, mc = $('moon-ann-enabled');
+    if (m && mc) { mc.checked = !!m.enabled; _moonAnn = m; }
     clearTimeout(_adhanPoll);
     if (busy) _adhanPoll = setTimeout(loadAdhanChoices, 3000);
   } catch (e) { console.error('loadAdhanChoices failed:', e); }
@@ -2750,6 +2763,20 @@ async function onAdhanDuaChange() {
     showToast(j.ok ? (enabled ? 'Dua after the adhan turned on' : 'Dua after the adhan turned off') : (j.error || 'Could not save'));
   } catch (e) { showToast('Save failed: ' + e.message); }
   loadAdhanChoices();
+}
+let _moonAnn = null;
+async function onMoonAnnChange() {
+  const enabled = $('moon-ann-enabled').checked;
+  try {
+    const j = await (await fetch('/api/moon/announcement', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) })).json();
+    showToast(j.ok ? (enabled ? 'Moon announcement turned on' : 'Moon announcement turned off') : (j.error || 'Could not save'));
+  } catch (e) { showToast('Save failed: ' + e.message); }
+  loadAdhanChoices();
+}
+function previewMoonAnn() {
+  const a = $('adhan-preview');
+  if (!_moonAnn || !_moonAnn.ready) { showToast('The announcements are not on the unit yet'); return; }
+  a.style.display = 'block'; a.src = '/media/' + _moonAnn.sample; a.play().catch(() => {});
 }
 function previewAdhanDua() {
   const a = $('adhan-preview');
@@ -3290,6 +3317,7 @@ async function testAudio(audioKey) {
 const AUDIO_KEY_DISPLAY = {
   adhan:            'Adhan',
   dua_after_adhan:  'Dua after the adhan',
+  moon_announcement: 'Moon announcement',
   fajr_warning:    'Fajr Warning (5 min to sunrise)',
   dhuhr_warning:    'Dhuhr Warning (end of Dhuhr time)',
   asr_warning:      'Asr Warning (end of Asr time)',

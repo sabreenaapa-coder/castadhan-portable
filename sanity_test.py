@@ -1576,6 +1576,76 @@ def L17_tv_and_retry():
     t("CRITICAL", cat, "moonwatch-replays-past-evenings", mw_ok,
       "the cloud decision rule gets 2023–2026's announcement evenings right and ignores progress updates")
 
+    # v1.16.22: the spoken moon announcement plays once, after the next adhan,
+    # only on the evening of a real announcement.
+    try:
+        import ast, tempfile, threading as _th
+        from datetime import date as _d, datetime as _dt
+        from typing import Optional as _Opt
+        tree = ast.parse(app)
+        _tmp = tempfile.mkdtemp()
+        _root = os.path.join(_tmp, "root"); os.makedirs(os.path.join(_root, "audio"))
+        ns = {"os": os, "json": __import__("json"), "date": _d, "Optional": _Opt, "ROOT": _root,
+              "_MOON_PENDING_FILE": os.path.join(_tmp, "moon_pending.json"), "_moon_pending_lock": _th.Lock(),
+              "RULES": {"moon_announcement": True}, "_ensure_moon_clips": lambda: None,
+              "now_local": lambda: _dt(2027, 2, 7, 17, 30),
+              "log": type("L", (), {k: staticmethod(lambda *a: None) for k in ("info", "warning", "error")})}
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "MOON_CLIPS" for t in n.targets):
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+            if isinstance(n, ast.FunctionDef) and n.name in ("_moon_clip_ready", "_moon_pending_read", "_moon_pending_write",
+                                                             "_moon_queue_announcement", "_moon_announcement_take"):
+                exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
+        for c in ns["MOON_CLIPS"].values():
+            with open(os.path.join(_root, c), "wb") as f:
+                f.write(b"x" * 20000)
+        today = _d(2027, 2, 7)
+        q, take = ns["_moon_queue_announcement"], ns["_moon_announcement_take"]
+        seen = {"month": 9, "seen": True, "start": _d(2027, 2, 8), "watch_evening": "2027-02-07", "basis": "trusted account"}
+        q("1448-09", dict(seen, basis="default: no announcement found"), today)
+        no_default = take("Maghrib") is None
+        q("1448-09", seen, today)
+        test_skipped = take("TEST") is None
+        first = take("Maghrib") == "audio/moon_ramadan_seen.mp3"
+        once = take("Isha") is None
+        q("1448-09", seen, today)                                    # same news again: still once
+        still_once = take("Isha") is None
+        q("1448-10", {"month": 10, "seen": False, "start": _d(2027, 3, 10), "watch_evening": "2027-03-07",
+                      "basis": "two news outlets"}, today)              # arrived a day late: silent
+        late_silent = take("Fajr") is None
+        moon_ann_ok = no_default and test_skipped and first and once and still_once and late_silent
+    except Exception:
+        moon_ann_ok = False
+    t("CRITICAL", cat, "moon-announcement-once-on-its-evening", moon_ann_ok,
+      "plays once after the next adhan on the announcement evening; never for the default, a test adhan, or a day late")
+    try:
+        import importlib.util as _ilu
+        from datetime import datetime as _dt2
+        _spec = _ilu.spec_from_file_location("vp_moon", os.path.join(SRC_DIR, "volume_policy.py"))
+        _vp = _ilu.module_from_spec(_spec); _spec.loader.exec_module(_vp)
+        r = _vp.resolve_play_volume
+        night = _dt2(2027, 2, 7, 23, 0)
+        silent = {"quiet_hours": {"start": "22:00", "end": "10:00", "silence_all": True}}
+        moon_vol_ok = (r("moon_announcement", 80, None, night, "Isha") == r("adhan", 80, None, night, "Isha")
+                       and r("moon_announcement", 80, silent, night, "Isha") is None)
+    except Exception:
+        moon_vol_ok = False
+    t("HIGH", cat, "moon-announcement-follows-adhan-volume", moon_vol_ok,
+      "the announcement plays at the adhan's volume and is silenced only when the adhan is")
+    _clips = ["moon_%s_%s%s.mp3" % (m, s, c) for m in ("ramadan", "shawwal", "dhulhijjah")
+              for s in ("seen", "not_seen") for c in ("", "_compatible")]
+    try:
+        import subprocess as _sp2
+        _tracked = _sp2.run(["git", "-C", SRC_DIR, "ls-files", "audio"], capture_output=True, text=True).stdout.split()
+        clips_ok = all("audio/" + c in _tracked for c in _clips)
+    except Exception:
+        clips_ok = False
+    t("HIGH", cat, "moon-announcement-clips-in-repo", clips_ok or not os.path.isdir(os.path.join(SRC_DIR, ".git")),
+      "units download the six announcements (and their compatible copies) from the repo")
+    t("HIGH", cat, "takbeeraat-waits-for-announcement",
+      "adhan_len + 0.5 + dua_len + moon_len" in app,
+      "on Eid eve the takbeeraat start after the adhan, the dua and the announcement — no overlap")
+
     # v1.16.17: a speaker group that contains a TV is never cast to; a group led
     # by a Nest Hub / smart display still is (Rayyan's "whole house").
     try:
