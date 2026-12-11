@@ -206,3 +206,7 @@ The comparison sentences (E) stay as they are and are not repeated.
 
 The six v1 clips (`moon_*_seen` / `moon_*_not_seen`) stay in the repo for units
 still on v1.16.22–23; v1.16.24 uses only these pieces.
+
+## H. Re-recorded in v1.16.26
+
+"Eid al-Fitr" was heard as "fithar", so the six lines that say it were re-recorded saying **Eid ul-Fitr** (pieces 6, 11, 14, 17, 24, 27; the lines are in `ANNOUNCEMENT_LINES_v4_fitr.txt`). "Eid Mubarak" in piece 3 was re-recorded too; "Taqabbal Allahu minna wa minkum" is the original take. Units already holding the old recordings fetch the new ones (checked by MD5 in `_MOON_PIECE_MD5`). The pause before each weekday is now 0.3 s.

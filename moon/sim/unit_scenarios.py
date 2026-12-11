@@ -32,7 +32,7 @@ FUNCS = ("_moon_piece", "_moon_clip_ready", "_moon_real", "_moon_news", "_moon_d
          "_moon_schedule_plan", "_moon_retry", "play_moon_slot", "_play_moon_slot", "_moon_text",
          "_moon_clear", "_moon_quiet_silenced", "_moon_adhans_today", "_moon_repeat", "_moon_sig")
 CONSTS = ("MOON_PIECES_DIR", "MOON_BUILT", "_MOON_WEEKDAYS", "_MOON_PHRASE", "_MOON_CLOSE", "_moon_last_adhan_at",
-          "_MOON_CUTOFF", "_MOON_SPACING", "_MOON_DAY_FROM", "_MOON_OTHER_AUDIO", "_MOON_BEFORE_PAD", "_MOON_STEM", "_MOON_WHEN")
+          "_MOON_CUTOFF", "_MOON_SPACING", "_MOON_DAY_FROM", "_MOON_OTHER_AUDIO", "_MOON_BEFORE_PAD", "_MOON_STEM", "_MOON_WHEN", "_MOON_DATE_GAP")
 LEN = {"adhan": 213, "fajr_adhan": 206, "dua": 21, "takbeeraat": 203, "twilight": 21, "friday_prayer": 1793,
        "asr_warning": 10, "maghrib_warning": 8, "evening": 1581}
 CHAIN = ("adhan", "dua", "takbeeraat", "twilight")

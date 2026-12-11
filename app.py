@@ -6787,6 +6787,7 @@ except Exception:
     _moon_last_adhan_at = None
 _MOON_CUTOFF = (22, 0)
 _MOON_SPACING = timedelta(minutes=20)
+_MOON_DATE_GAP = 0.3                       # pause before the weekday, so the date stands apart (v1.16.26)
 _MOON_BEFORE_PAD = timedelta(seconds=60)   # finish this long before an adhan: speakers start one by one
 _MOON_DAY_FROM = 8      # news that lands overnight plays once at once; hourly repeats wait until 08:00
 _moon_dl_failed_at = -1e9
@@ -6798,6 +6799,35 @@ def _moon_piece(name: str) -> str:
 
 def _moon_pieces_ready() -> bool:
     return all(_moon_clip_ready(_moon_piece(n), 1000) for n in MOON_PIECES)
+
+
+# Pieces re-recorded after release (v1.16.26: "Eid ul-Fitr" and "Eid Mubarak"). A unit
+# whose copy does not match fetches the new one; the others are fetched only if missing.
+_MOON_PIECE_MD5 = {
+    "eid_fitr_close": "0ca0dbfdabbf7298bff8f58acd46a398",
+    "saudi_eid_fitr_is": "6110eb17216b23c368dbc56095fbcf06",
+    "announced_eid_fitr_is": "45a020e249a848fe661a1362732cad7f",
+    "saudi_eid_fitr_is_on": "3b91c63a1bdcb0c560ddc707df3c6e58",
+    "announced_eid_fitr_is_on": "64091e9d26c32f75b90a0a3f271dda99",
+    "local_agrees_eid_fitr_is_on": "dc8ef6f3a19377bf11b740a604b4adc2",
+    "local_differs_eid_fitr_is_on": "49ad41253bc2e76546cb09248e383f50",
+}
+_moon_md5_ok = set()                        # pieces already checked this run (hash once, not every 10 min)
+
+
+def _moon_piece_stale(name: str) -> bool:
+    want = _MOON_PIECE_MD5.get(name)
+    if not want or name in _moon_md5_ok:
+        return False
+    import hashlib
+    try:
+        with open(os.path.join(ROOT, _moon_piece(name)), "rb") as f:
+            ok = hashlib.md5(f.read()).hexdigest() == want
+    except OSError:
+        return False                        # missing: the size check fetches it
+    if ok:
+        _moon_md5_ok.add(name)
+    return not ok
 
 
 def _moon_clip_ready(rel: str, min_size: int = 10000) -> bool:
@@ -6820,10 +6850,10 @@ def _moon_sentence(kind: str, month: int, start: date, today: Optional[date] = N
     sentence says today / tomorrow / the day after tomorrow before the date (v1.16.25)."""
     when = _MOON_WHEN.get((start - today).days) if today and kind in ("saudi", "announced") else None
     head = [f"{kind}_{_MOON_STEM[month]}", 0.06, when] if when else [f"{kind}_{_MOON_PHRASE[month]}"]
-    parts = head + [0.08] + _moon_date_parts(start)
+    parts = head + [_MOON_DATE_GAP] + _moon_date_parts(start)
     if month == 12 and kind in ("saudi", "announced"):
-        parts += [0.5, "arafah_is_on", 0.08] + _moon_date_parts(start + timedelta(days=8)) + \
-                 [0.35, "eid_adha_is_on", 0.08] + _moon_date_parts(start + timedelta(days=9))
+        parts += [0.5, "arafah_is_on", _MOON_DATE_GAP] + _moon_date_parts(start + timedelta(days=8)) + \
+                 [0.35, "eid_adha_is_on", _MOON_DATE_GAP] + _moon_date_parts(start + timedelta(days=9))
     return parts
 
 
@@ -7337,7 +7367,8 @@ def _ensure_moon_clips():
     """Fetch any missing announcement piece from the repo, in the background."""
     if not RULES.get("moon_announcement", True):
         return
-    missing = [_moon_piece(n) for n in MOON_PIECES if not _moon_clip_ready(_moon_piece(n), 1000)]
+    missing = [_moon_piece(n) for n in MOON_PIECES
+               if not _moon_clip_ready(_moon_piece(n), 1000) or _moon_piece_stale(n)]
     if not missing:
         return
     global _moon_dl_failed_at
@@ -7362,6 +7393,7 @@ def _ensure_moon_clips():
                     if os.path.getsize(dst + ".tmp") < 1000:
                         raise IOError("came back too small")
                     os.replace(dst + ".tmp", dst)
+                    _moon_md5_ok.add(os.path.basename(rel)[5:-4])   # fetched once this run: no re-fetch loop
                     got += 1
                 except Exception as ex:
                     first_err = first_err or f"{os.path.basename(rel)}: {ex}"
