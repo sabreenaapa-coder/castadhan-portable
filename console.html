@@ -104,6 +104,7 @@
   .time-big{font-size:clamp(1.5rem, 5vmin, 2.6rem);margin-top:2vh;color:var(--gold);font-weight:800;letter-spacing:.08em;font-variant-numeric:tabular-nums}
   .date{margin-top:0.5vh;font-size:clamp(.8rem, 2vmin, 1rem);color:var(--silver)}
   .hijri{margin-top:.2vh;font-size:clamp(.7rem, 1.8vmin, .9rem);color:var(--silver);opacity:.9}
+  .hijri-banner{margin-top:.4vh;font-size:clamp(.7rem, 1.8vmin, .95rem);color:#f3d27a;max-width:46ch;margin-left:auto;margin-right:auto;line-height:1.3}
   /* D9-followup v2 (2026-05-23): make countdown flow inline (centered) so it doesn't
      overlap the Hijri date OR the Isha card. Sits between Hijri and footer naturally. */
   .countdown{display:inline-block;margin:14px auto 6px auto;background: rgba(20, 20, 20, 0.85);border: 1px solid var(--gold);border-radius: 8px;padding: 6px 14px;font-size: clamp(.85rem, 2.2vmin, 1.05rem);min-width: 180px;text-align: center;font-variant-numeric:tabular-nums;}
@@ -1045,6 +1046,7 @@ body.cp-playing .cp-now{display:flex;}
           <div class="time-big" id="digital">--:--:--</div>
           <div class="date" id="greg">--</div>
           <div class="hijri" id="hijri">--</div>
+          <div class="hijri-banner" id="hijri-banner" style="display:none"></div>
         </div>
         <div id="weather-widget" class="weather-widget">
           <div class="weather-icon">☀️</div>
@@ -1359,12 +1361,22 @@ body.cp-playing .cp-now{display:flex;}
           <h4>🌙 Moon announcement</h4>
           <div class="setting-item checkbox">
             <input type="checkbox" id="moon-ann-enabled" onchange="onMoonAnnChange()">
-            <label for="moon-ann-enabled"><strong>Announce when Saudi Arabia sights the moon</strong></label>
+            <label for="moon-ann-enabled"><strong>Announce Ramadan and Eid when the date is announced</strong></label>
             <button class="control-btn" onclick="previewMoonAnn()" title="Listen here" style="margin-left:8px;">▶</button>
           </div>
           <small id="moon-ann-status" style="display:block;color:#888;margin-top:4px;font-size:.8em;">
-            For Ramadan, Eid al-Fitr and Dhul Hijjah. Plays as soon as the news arrives, then again just before the Maghrib and Isha adhans that evening.
+            For Ramadan, Eid al-Fitr and Dhul Hijjah, with the date. Plays as soon as the news arrives, then every hour and just before the Maghrib and Isha adhans, until 10pm (or until the Isha adhan if Isha is later).
           </small>
+          <div id="moon-follow-box" style="display:none;margin-top:10px;">
+            <strong>Who does your family follow?</strong>
+            <div class="setting-item"><input type="radio" name="moon-follow" id="moon-follow-saudi" value="saudi" onchange="onMoonFollowChange()">
+              <label for="moon-follow-saudi">Saudi Arabia (most families)</label></div>
+            <div class="setting-item"><input type="radio" name="moon-follow" id="moon-follow-local" value="local" onchange="onMoonFollowChange()">
+              <label for="moon-follow-local">Local moon sighting (UK)</label></div>
+            <small style="display:block;color:#888;margin-top:4px;font-size:.8em;">
+              Local moon sighting starts the month on the earlier of the UK naked-eye sighting and Morocco's announcement. The dates on this unit, suhoor and Eid follow your choice.
+            </small>
+          </div>
         </div>
       </div>
     </div>
@@ -2277,6 +2289,9 @@ function updateHijri(){
     .then(h=>{
       if (!h || !h.ok) { $('hijri').textContent = 'Hijri: --'; return; }
       $('hijri').textContent = `Hijri: ${h.day} ${h.month_name} ${h.year}`;
+      // v1.16.24: the coming Ramadan / Eid / Dhul Hijjah date — announced, or Expected.
+      const b = $('hijri-banner');
+      if (b) { b.textContent = h.banner || ''; b.style.display = h.banner ? 'block' : 'none'; }
     })
     .catch(()=>{$('hijri').textContent='Hijri: --';});
 }
@@ -2731,7 +2746,15 @@ async function loadAdhanChoices() {
       else ds.textContent = "Same speakers and volume as the adhan. It doesn't play after a test adhan.";
     }
     const m = j.moon, mc = $('moon-ann-enabled');
-    if (m && mc) { mc.checked = !!m.enabled; _moonAnn = m; }
+    if (m && mc) {
+      mc.checked = !!m.enabled; _moonAnn = m;
+      const fb = $('moon-follow-box');
+      if (fb) {
+        fb.style.display = m.uk ? 'block' : 'none';
+        const r = $('moon-follow-' + (m.follow === 'local' ? 'local' : 'saudi'));
+        if (r) r.checked = true;
+      }
+    }
     clearTimeout(_adhanPoll);
     if (busy) _adhanPoll = setTimeout(loadAdhanChoices, 3000);
   } catch (e) { console.error('loadAdhanChoices failed:', e); }
@@ -2766,10 +2789,22 @@ async function onMoonAnnChange() {
   } catch (e) { showToast('Save failed: ' + e.message); }
   loadAdhanChoices();
 }
-function previewMoonAnn() {
+async function onMoonFollowChange() {
+  const follow = $('moon-follow-local').checked ? 'local' : 'saudi';
+  try {
+    const j = await (await fetch('/api/moon/follow', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ follow }) })).json();
+    showToast(j.ok ? (follow === 'local' ? 'Now following local moon sighting' : 'Now following Saudi Arabia') : (j.error || 'Could not save'));
+  } catch (e) { showToast('Save failed: ' + e.message); }
+  loadAdhanChoices();
+  updateHijri();
+}
+async function previewMoonAnn() {
   const a = $('adhan-preview');
-  if (!_moonAnn || !_moonAnn.ready) { showToast('The announcements are not on the unit yet'); return; }
-  a.style.display = 'block'; a.src = '/media/' + _moonAnn.sample; a.play().catch(() => {});
+  try {
+    const j = await (await fetch('/api/moon/sample')).json();
+    if (!j.ok) { showToast(j.error || 'The announcements are not on the unit yet'); return; }
+    a.style.display = 'block'; a.src = '/media/' + j.file + '?t=' + Date.now(); a.play().catch(() => {});
+  } catch (e) { showToast('Could not play the sample: ' + e.message); }
 }
 function previewAdhanDua() {
   const a = $('adhan-preview');

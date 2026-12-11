@@ -51,7 +51,7 @@ mw.time = fake_time
 class Scenario:
     def __init__(self, name, saudi29, target, outcome_seen, aladhan_offset=0, posts=(), x=False,
                  tg_secrets=True, owner=(), crons=("13:17", "15:37", "19:47", "23:47", "03:47", "07:47"),
-                 dropped=(), delays=None, days=3, all_down=False, initial=None):
+                 dropped=(), delays=None, days=3, all_down=False, initial=None, uk=(), local_truth=None):
         self.__dict__.update(locals())
 
 
@@ -92,6 +92,20 @@ def fetchers(sc):
     return x, tg, (lambda d: rss(d) + gn(d))
 
 
+def local_fetchers(sc):
+    """UK: the New Crescent Society calendar as it stands at the simulated time
+    (sc.uk = [(utc time it appears, event date, summary)]). Morocco: posts of kind "ma"."""
+    def uk():
+        ev = [(d, s) for t, d, s in sc.uk if t <= CLOCK["t"]]
+        return "\r\n".join(["BEGIN:VCALENDAR"] + [x for d, s in ev for x in
+                             ("BEGIN:VEVENT", f"DTSTART;VALUE=DATE:{d:%Y%m%d}", f"SUMMARY:{s}", "END:VEVENT")] + ["END:VCALENDAR"])
+
+    def ma(evening, target):
+        return [{"source": "gnews", "outlet": p["outlet"], "text": p["text"], "url": ""} for p in sc.posts
+                if p["kind"] == "ma" and p["t"] <= CLOCK["t"] and p["t"].date() in (evening, evening + timedelta(days=1))]
+    return uk, ma
+
+
 # ------------------------------------------------------------------ fake Telegram + owner
 class FakeTelegram:
     def __init__(self, sc, log):
@@ -102,13 +116,16 @@ class FakeTelegram:
     def _release_owner(self):
         while self.pending_owner and self.pending_owner[0][0] <= CLOCK["t"]:
             when, ans = self.pending_owner.pop(0)
-            last = next((m for m in reversed(self.sent) if m.get("reply_markup")), None)
+            kind = "ml" if ans.startswith("local:") else "mw"     # "local:2027-02-09" = a local-result button
+            ans = ans.split(":", 1)[-1]
+            last = next((m for m in reversed(self.sent) if m.get("reply_markup") and
+                         m["reply_markup"]["inline_keyboard"][0][0]["callback_data"].startswith(kind + "|")), None)
             if not last:
                 self.log.append(f"{when:%d %b %H:%M} OWNER wanted to tap '{ans}' but has no message with buttons")
                 continue
             key = last["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split("|")[1]
             self.updates.append({"update_id": self.next_id, "callback_query": {
-                "id": str(self.next_id), "data": f"mw|{key}|{ans}",
+                "id": str(self.next_id), "data": f"{kind}|{key}|{ans}",
                 "message": {"date": last["date"], "message_id": last["message_id"], "chat": {"id": 555}}}})
             self.log.append(f"{when:%d %b %H:%M} OWNER taps '{ans}' (on the {key} message)")
             self.next_id += 1
@@ -153,6 +170,8 @@ def run_schedule(sc):
     os.environ.pop("MOONWATCH_NO_TELEGRAM", None)
     mw.hijri_for = hijri_factory(sc)
     mw.fetch_x, mw.fetch_telegram, mw.fetch_news = fetchers(sc)
+    mw.fetch_uk_ics, mw.fetch_morocco = local_fetchers(sc)
+    mw._local_cache.clear()
     tg = FakeTelegram(sc, log)
     mw._tg = tg
     real_save = mw.save_and_push
@@ -216,15 +235,17 @@ def run_schedule(sc):
 
 # ------------------------------------------------------------------ unit side (real code)
 def unit_override(app_src):
-    ns = {"date": date, "timedelta": timedelta, "Optional": __import__("typing").Optional}
+    ns = {"date": date, "timedelta": timedelta, "Optional": __import__("typing").Optional,
+          "_moon_local": {}, "_moon_mode": lambda: ns["mode"], "mode": "saudi"}
     for n in ast.parse(app_src).body:
         if isinstance(n, ast.FunctionDef) and n.name == "moon_override_for":
             exec(compile(ast.Module([n], []), "app.py", "exec"), ns)
     return ns
 
 
-def unit_view(ns, state, sc, commits):
+def unit_view(ns, state, sc, commits, mode="saudi"):
     """Which entry a unit holds at local midnight of each day, and the result."""
+    ns["mode"] = mode
     MONTHS = {8: "Sha'ban", 9: "Ramadan", 10: "Shawwal", 11: "Dhul Qa'dah", 12: "Dhul Hijjah"}
     lines = []
     for k in range(0, 4):
@@ -235,12 +256,14 @@ def unit_view(ns, state, sc, commits):
         for t, _, st in commits:
             if t <= cutoff:
                 held = st
-        months = {}
-        for key, e in held["months"].items():
-            y, m = key.split("-")
-            months[key] = {"start": date.fromisoformat(e["start"]), "month": int(m), "year": int(y),
-                           "seen": e["seen"], "watch_evening": e.get("watch_evening"), "basis": e.get("basis", "")}
-        ns["_moon_months"] = months
+        def parse(section):
+            out = {}
+            for key, e in (held.get(section) or {}).items():
+                y, m = key.split("-")
+                out[key] = {"start": date.fromisoformat(e["start"]), "month": int(m), "year": int(y),
+                            "seen": e["seen"], "watch_evening": e.get("watch_evening"), "basis": e.get("basis", "")}
+            return out
+        ns["_moon_months"], ns["_moon_local"] = parse("months"), parse("local")
         h = ns["moon_override_for"](d)
         desc = f"{h['day']} {MONTHS.get(h['month'], h['month'])}" if h else "calendar (no announcement)"
         extra = ""
@@ -283,13 +306,23 @@ def report(sc, app_ns):
             continue
         sig = (e["start"], e["seen"], e.get("basis"))
         if sig[:2] != (prev or (None, None, None))[:2] or (prev and str(prev[2]).startswith("default")):
-            recv = t + timedelta(minutes=10)
-            if recv.date().isoformat() == e["watch_evening"]:
-                plays.append(f"{recv:%a %H:%M} '{'seen' if e['seen'] else 'not seen'}' (then before Maghrib/Isha)")
+            recv = t + timedelta(minutes=10)                        # units poll every 10 minutes (UK ≈ UTC)
+            start = date.fromisoformat(e["start"])
+            if not 0 <= (start - recv.date()).days <= 3:
+                plays.append(f"{recv:%a %H:%M} — silent (too late)")
+            elif recv.date() < start and recv.hour < 22:
+                plays.append(f"{recv:%a %H:%M} begins {start:%a %d %b} — now, then hourly + before Maghrib/Isha to 22:00")
             else:
-                plays.append(f"{recv:%a %H:%M} — silent (arrived after the evening)")
+                plays.append(f"{recv:%a %H:%M} begins {start:%a %d %b} — once, as it arrives")
         prev = sig
     print("  UK unit spoken announcement: " + ("; ".join(plays) if plays else "none"))
+    if sc.local_truth or state.get("local"):
+        loc = (state.get("local") or {}).get(key)
+        lok = bool(loc) and loc["start"] == (sc.local_truth.isoformat() if sc.local_truth else None)
+        want_txt = f"want {sc.local_truth:%a %d %b} — " if sc.local_truth else ""
+        print(f"  Local moon sighting: {want_txt}got " + (f"{loc['start']} ({loc.get('basis')})" if loc else "nothing"))
+        print("  Local-setting unit at 00:01:  " + " | ".join(unit_view(app_ns, state, sc, commits, "local")))
+        ok = ok and lok
     print(f"  OUTCOME: {'✅ correct' if ok else '❌ WRONG' if got else '⚠️ no result'}")
     return bool(ok)
 

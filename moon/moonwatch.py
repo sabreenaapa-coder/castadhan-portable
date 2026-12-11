@@ -14,6 +14,13 @@ Sources (all optional except that at least one must answer):
     Google News filtered to those and other Gulf outlets) — free. Two
     different outlets must agree.
 
+Local moon sighting (UK units that choose it; owner decision 11 Dec 2026): the
+month begins on the EARLIER of Morocco's official date (Google News, two outlets
+must agree) and the UK naked-eye date (New Crescent Society calendar feed).
+Watched 15:00–23:50 UTC on the Saudi evening and the next one; written to
+moon.json under "local". The owner gets each result on Telegram with buttons
+to correct the day (or is asked if nothing is found).
+
 Plan B — Telegram: every result (and "nothing found") is sent to the owner
 with buttons. Tapping "Seen" / "Not seen" (or replying with those words)
 rewrites moon.json, and every unit follows within about 10 minutes. Needs the
@@ -128,6 +135,10 @@ def classify(text: str, watch_day: date, target_month: int, saudi_outlet: bool =
     """Return 'seen', 'not_seen' or None for one post or headline."""
     if not text or _REJECT.search(text) or not (saudi_outlet or _SAUDI.search(text)):
         return None
+    return _verdict(text, watch_day, target_month)
+
+
+def _verdict(text: str, watch_day: date, target_month: int) -> str | None:
     phrase = None
     if _NOT_SEEN.search(text):
         phrase = "not_seen"
@@ -155,6 +166,8 @@ def classify(text: str, watch_day: date, target_month: int, saudi_outlet: bool =
                 by_date = "seen"
             elif wd <= not_wd and not wd & seen_wd:
                 by_date = "not_seen"
+            elif not wd & (seen_wd | not_wd):
+                return None        # names a day that fits neither outcome — another evening's news
 
     if phrase and by_date and phrase != by_date:
         return None
@@ -479,50 +492,69 @@ def _parse_answer(upd: dict, key: str, message_id=None):
     return None, None
 
 
-def telegram_listen(state: dict) -> None:
-    """Wait for the owner's answer until the listen window or this run's budget ends."""
-    t = state.get("telegram") or {}
-    if not t or t.get("done"):
-        return
-    until = datetime.strptime(t["listen_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    offset = t.get("offset")
-    print(f"Listening for the owner's answer until {t['listen_until']}")
-    while datetime.now(timezone.utc) < until and time.monotonic() - RUN_STARTED < RUN_BUDGET_S:
-        payload = {"timeout": 50, "allowed_updates": ["callback_query", "message"]}
-        if offset:
-            payload["offset"] = offset
-        r = _tg("getUpdates", payload)
-        if not r or not r.get("ok"):
-            time.sleep(30)
-            continue
-        for upd in r.get("result", []):
-            offset = upd["update_id"] + 1
-            when = (upd.get("callback_query") or {}).get("message", {}).get("date") \
-                if upd.get("callback_query") else (upd.get("message") or {}).get("date", 0)
-            answer, cb = _parse_answer(upd, t["key"], t.get("message_id"))
-            if cb:
+def _open_questions(state: dict) -> list:
+    now = datetime.now(timezone.utc)
+    out = []
+    for name in ("telegram", "telegram_local"):
+        t = state.get(name) or {}
+        if t and not t.get("done") and \
+                now < datetime.strptime(t["listen_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc):
+            out.append((name, t))
+    return out
+
+
+def telegram_poll(state: dict, timeout: int = 50) -> bool:
+    """One long-poll for the owner's answers (Saudi and local questions). Returns
+    False when no question is open (the caller then sleeps instead)."""
+    qs = _open_questions(state)
+    if not qs:
+        return False
+    offset = state.get("tg_offset") or (state.get("telegram") or {}).get("offset")
+    payload = {"timeout": timeout, "allowed_updates": ["callback_query", "message"]}
+    if offset:
+        payload["offset"] = offset
+    r = _tg("getUpdates", payload, timeout=timeout + 20)
+    if not r or not r.get("ok"):
+        time.sleep(min(30, timeout))
+        return True
+    for upd in r.get("result", []):
+        offset = upd["update_id"] + 1
+        when = (upd.get("callback_query") or {}).get("message", {}).get("date") \
+            if upd.get("callback_query") else (upd.get("message") or {}).get("date", 0)
+        acked = False
+        for name, t in qs:
+            if name == "telegram":
+                answer, cb = _parse_answer(upd, t["key"], t.get("message_id"))
+                if answer and not upd.get("callback_query") and int(when or 0) < t["sent_unix"]:
+                    answer = None
+            else:
+                answer, cb = _parse_local_answer(upd, t["key"], t.get("message_id"))
+            if cb and not acked:
                 _tg("answerCallbackQuery", {"callback_query_id": cb})
-            if not answer or (not upd.get("callback_query") and int(when or 0) < t["sent_unix"]):
-                continue
-            t["offset"] = offset
-            reply = apply_owner_answer(state, answer)
-            _tg("sendMessage", {"chat_id": _chat_id(), "text": reply})
-            print(f"Owner answered: {answer}")
-            if t.get("done"):
+                acked = True
+            if answer:
+                reply = apply_owner_answer(state, answer) if name == "telegram" else apply_local_answer(state, answer)
+                _tg("sendMessage", {"chat_id": _chat_id(), "text": reply})
+                print(f"Owner answered ({name}): {answer}")
                 break
-        t["offset"] = offset
-        if t.get("done"):
-            break
-    if offset:                                   # tell Telegram these are handled
-        _tg("getUpdates", {"offset": offset, "timeout": 0}, timeout=15)
+    if offset:
+        state["tg_offset"] = offset
+    return True
+
+
+def telegram_listen(state: dict) -> None:
+    """Wait for the owner's answers until every listen window or this run's budget ends."""
+    if not _open_questions(state):
+        return
+    print("Listening for the owner's answers on Telegram")
+    while time.monotonic() - RUN_STARTED < RUN_BUDGET_S and telegram_poll(state):
+        pass
+    if state.get("tg_offset"):                       # tell Telegram these are handled
+        _tg("getUpdates", {"offset": state["tg_offset"], "timeout": 0}, timeout=15)
 
 
 def _listen_window_open(state: dict) -> bool:
-    t = state.get("telegram") or {}
-    if not t or t.get("done"):
-        return False
-    until = datetime.strptime(t["listen_until"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) < until
+    return bool(_open_questions(state))
 
 
 def telegram_test() -> int:
@@ -563,6 +595,341 @@ def selftest() -> int:
     return 0 if posts else 1
 
 
+# ---------------- Local moon sighting (UK units only; owner decision 11 Dec 2026) ----------------
+# "Local moon sighting" follows the Ghamkol Sharif rule (back-tested 17/18, 2017–2026):
+# the month begins on the EARLIER of Morocco's official date and the UK naked-eye date.
+# Results go in moon.json under "local" (older units ignore that key):
+#   "local": {"1448-09": {"start", "seen", "watch_evening", "basis", "uk", "morocco", ...}}
+NCS_ICS = "https://newcrescentsociety.org/api/calendar/ics/subscribe"
+LOCAL_FROM_UTC = 15                # local watching: 15:00–23:50 UTC on the Saudi evening and the next
+LOCAL_SILENT_AFTER = (22, 30)      # no result by 22:30 UTC = nothing was seen that evening
+LOCAL_STOP_UTC = (23, 50)
+UK_EVERY_S, MOROCCO_EVERY_S = 300, 120
+_TARGET_RX = {9: r"rama", 10: r"shaw", 12: r"hij"}            # New Crescent Society month names
+_BEFORE_RX = {9: r"sha.?b", 10: r"rama", 12: r"q[ai].?d"}     # the month before
+_MA_TOPIC = {9: r"ramada?h?n", 10: r"eid\s*(?:al|ul)?[- ]?fitr|shaww?al",
+             12: r"dhu\S*\s*(?:al)?[- ]?hijj?ah|eid\s*(?:al|ul)?[- ]?adha|arafa"}
+_MA_QUERY = {9: "Morocco Ramadan moon", 10: "Morocco Eid al-Fitr moon", 12: "Morocco Eid al-Adha Dhul Hijjah moon"}
+_REJECT_MA = re.compile(_REJECT.pattern.replace("morocco|", "saudi|ksa|algeria|tunisia|libya|mauritania|")
+                        .replace(r"\b(yet|", r"\b(conduct\w*|perform\w*|to sight|will sight|sighting (?:on|this|tomorrow)|yet|"), re.I)
+
+
+def classify_morocco(text: str, watch_day: date, target_month: int) -> str | None:
+    """'seen', 'not_seen' or None for one headline about Morocco's own decision."""
+    if not text or not re.search(r"\bmorocc", text, re.I) or _REJECT_MA.search(text):
+        return None
+    if not re.search(_MA_TOPIC[target_month], text, re.I):
+        return None
+    return _verdict(text, watch_day, target_month)
+
+
+def decide_morocco(items: list[dict], watch_day: date, target_month: int) -> dict | None:
+    """Two different outlets must agree, with nothing saying otherwise."""
+    votes = {}
+    for it in items:
+        v = classify_morocco(it["text"], watch_day, target_month)
+        if v:
+            votes.setdefault(v, []).append(it)
+    if len(votes) != 1:
+        return None
+    v, hits = next(iter(votes.items()))
+    if len({h["outlet"] for h in hits}) < 2:
+        return None
+    seen = v == "seen"
+    return {"start": (watch_day + timedelta(days=1 if seen else 2)).isoformat(), "seen": seen,
+            "watch_evening": watch_day.isoformat(), "basis": "Morocco (two news outlets)",
+            "sources": [{"outlet": h["outlet"], "url": h.get("url", ""), "text": h["text"][:200]} for h in hits[:3]]}
+
+
+def fetch_morocco(evening: date, target_month: int) -> list[dict]:
+    q = urllib.parse.quote(f"{_MA_QUERY[target_month]} after:{evening.isoformat()}")
+    out = []
+    try:
+        xml = _get(f"https://news.google.com/rss/search?q={q}&hl=en-GB&gl=GB&ceid=GB:en")
+        for title, dt, link, src in _rss_items(xml):
+            if dt.date() not in (evening, evening + timedelta(days=1)):
+                continue
+            outlet = src or title.rsplit(" - ", 1)[-1]
+            out.append({"source": "gnews", "outlet": outlet, "text": title.rsplit(" - ", 1)[0], "url": link})
+    except Exception as e:
+        print(f"gnews/morocco: {e}", file=sys.stderr)
+    return out
+
+
+def fetch_uk_ics() -> str:
+    return _get(NCS_ICS, timeout=60)
+
+
+def _ics_events(ics: str):
+    text = re.sub(r"\r?\n[ \t]", "", ics)                       # unfold long lines
+    for block in text.split("BEGIN:VEVENT")[1:]:
+        d = re.search(r"DTSTART(?:;VALUE=DATE)?:(\d{8})", block)
+        s = re.search(r"SUMMARY:([^\r\n]*)", block)
+        if d and s:
+            yield date(int(d[1][:4]), int(d[1][4:6]), int(d[1][6:8])), s.group(1).strip()
+
+
+def parse_uk(ics: str, watch_day: date, target_month: int) -> dict | None:
+    """The UK naked-eye result from the New Crescent Society calendar, which only
+    lists days once they are confirmed: "1 Ramadan 1448 • Month Begins" gives the
+    start; "30 Sha'ban 1448" alone means not seen on the evening before it."""
+    ev = list(_ics_events(ics))
+    thirty = {d for d, s in ev if s.startswith("30 ") and re.search(_BEFORE_RX[target_month], s, re.I)}
+    for d, s in ev:
+        m = re.match(r"1 (\D+?) \d{4}\b", s)
+        if m and re.search(_TARGET_RX[target_month], m[1], re.I) and \
+                watch_day + timedelta(days=1) <= d <= watch_day + timedelta(days=3):
+            seen = (d - timedelta(days=1)) not in thirty
+            return {"start": d.isoformat(), "seen": seen,
+                    "watch_evening": (d - timedelta(days=1 if seen else 2)).isoformat(),
+                    "basis": "UK naked-eye (New Crescent Society)"}
+    for d in sorted(thirty):
+        if watch_day <= d - timedelta(days=1) <= watch_day + timedelta(days=1):
+            return {"start": (d + timedelta(days=1)).isoformat(), "seen": False,
+                    "watch_evening": (d - timedelta(days=1)).isoformat(),
+                    "basis": "UK naked-eye (New Crescent Society)"}
+    return None
+
+
+def _silent_deadline(evening: date) -> datetime:
+    return datetime(evening.year, evening.month, evening.day, *LOCAL_SILENT_AFTER, tzinfo=timezone.utc)
+
+
+def local_decide(uk: dict | None, ma: dict | None, watch_day: date, now: datetime) -> dict | None:
+    """The earlier of the two starts — decided once the missing source (if any)
+    can no longer name an earlier day: every evening whose 22:30 UTC has passed
+    without a result counts as "not seen" for it."""
+    known = [r for r in (uk, ma) if r]
+    if not known:
+        return None
+    best = min(known, key=lambda r: r["start"])
+    if len(known) < 2:
+        ev = watch_day
+        while now >= _silent_deadline(ev):
+            ev += timedelta(days=1)
+        if (ev + timedelta(days=1)).isoformat() < best["start"]:
+            return None                       # the missing one could still be earlier
+    both = len(known) == 2
+    who = ("UK naked-eye and Morocco agree" if both and uk["start"] == ma["start"] else
+           best["basis"] + (" (the earlier of the two)" if both else " (the other gave no result)"))
+    return {"start": best["start"], "seen": best["seen"], "watch_evening": best["watch_evening"],
+            "basis": who, "uk": uk, "morocco": ma}
+
+
+_local_cache: dict = {}     # key -> {"uk", "uk_at", "ma", "ma_at"} for this run
+
+
+def local_jobs(state: dict, now: datetime) -> list[str]:
+    """Months whose local result is still being watched right now."""
+    if not (LOCAL_FROM_UTC <= now.hour and (now.hour, now.minute) < LOCAL_STOP_UTC):
+        return []
+    out = []
+    for key, e in (state.get("months") or {}).items():
+        try:
+            evening = date.fromisoformat(e["watch_evening"])
+        except (KeyError, ValueError):
+            continue
+        if now.date() not in (evening, evening + timedelta(days=1)):
+            continue
+        loc = (state.get("local") or {}).get(key) or {}
+        if str(loc.get("basis", "")).startswith("corrected by the owner"):
+            continue
+        if loc and loc.get("decided_on", "") < now.date().isoformat():
+            continue                         # decided on an earlier evening
+        out.append(key)
+    return out
+
+
+def local_step(state: dict, key: str, now: datetime) -> None:
+    e = state["months"][key]
+    evening, target, year = date.fromisoformat(e["watch_evening"]), int(key[5:]), int(key[:4])
+    c = _local_cache.setdefault(key, {"uk": None, "uk_at": 0.0, "ma": None, "ma_at": 0.0})
+    t = time.monotonic()
+    if t - c["uk_at"] >= UK_EVERY_S:
+        c["uk_at"] = t
+        try:
+            c["uk"] = parse_uk(fetch_uk_ics(), evening, target) or c["uk"]
+        except Exception as ex:
+            print(f"uk/ncs: {ex}", file=sys.stderr)
+    if t - c["ma_at"] >= MOROCCO_EVERY_S and not (c["ma"] and c["ma"]["watch_evening"] < now.date().isoformat()):
+        c["ma_at"] = t
+        for ev in (evening, evening + timedelta(days=1)):
+            if ev <= now.date():
+                d = decide_morocco(fetch_morocco(ev, target), ev, target)
+                if d and (not c["ma"] or d["start"] < c["ma"]["start"]):
+                    c["ma"] = d
+    d = local_decide(c["uk"], c["ma"], evening, now)
+    old = (state.setdefault("local", {})).get(key)
+    if not d:
+        if now >= _silent_deadline(evening + timedelta(days=1)) and \
+                (state.get("telegram_local") or {}).get("key") != key:
+            if telegram_ask_local(state, key, target, year, evening, None):
+                save_and_push(state, "moon: no local result — asked the owner on Telegram")
+        return
+    if old and old.get("start") == d["start"] and bool(old.get("uk")) == bool(d["uk"]) \
+            and bool(old.get("morocco")) == bool(d["morocco"]):
+        return
+    d["decided_utc"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    d["decided_on"] = now.date().isoformat()
+    state["local"][key] = d
+    name = MONTH_NAME[target]
+    try:
+        save_and_push(state, f"moon: local moon sighting — {name} {year} begins {d['start']} ({d['basis']})")
+    except Exception:
+        # not published: forget it so the next pass (2–5 minutes) decides and pushes again
+        if old:
+            state["local"][key] = old
+        else:
+            state["local"].pop(key, None)
+        raise
+    if not old or old.get("start") != d["start"]:
+        if telegram_ask_local(state, key, target, year, evening, d):
+            save_and_push(state, "moon: local result sent to the owner on Telegram")
+
+
+def _src_line(label: str, r: dict | None) -> str:
+    if not r:
+        return f"{label}: no result found"
+    return f"{label}: {'seen' if r['seen'] else 'not seen'} — begins {_fmt(date.fromisoformat(r['start']))}"
+
+
+def telegram_ask_local(state: dict, key: str, target: int, year: int, evening: date, d: dict | None) -> bool:
+    name = MONTH_NAME[target]
+    if d:
+        head = (f"🌙 Local moon sighting (UK units): {name} {year} begins {_fmt(date.fromisoformat(d['start']))}.\n"
+                f"{_src_line('UK naked-eye', d.get('uk'))}\n{_src_line('Morocco', d.get('morocco'))}\n"
+                f"(The earlier of the two is used.)\n\nUK units on the Saudi setting hear this as a comparison. "
+                f"If it is wrong, tap the right day.")
+    else:
+        head = (f"⚠️ Local moon sighting (UK units): no UK or Morocco result found for {name} {year}. "
+                f"Units on that setting are using the expected date. If you know the day, tap it.")
+    days = [evening + timedelta(days=i) for i in (1, 2, 3)]
+    rows = [[{"text": "✅ That's right", "callback_data": f"ml|{key}|ok"}]] if d else []
+    rows += [[{"text": f"Begins {x:%a %d %b}", "callback_data": f"ml|{key}|{x.isoformat()}"}]
+             for x in days if not d or x.isoformat() != d["start"]]
+    r = _tg("sendMessage", {"chat_id": _chat_id(), "text": head, "reply_markup": {"inline_keyboard": rows}})
+    if not r or not r.get("ok"):
+        return False
+    until = datetime.combine(evening + timedelta(days=2), datetime.min.time(), timezone.utc) \
+        + timedelta(hours=LISTEN_UNTIL_UTC_HOUR)
+    state["telegram_local"] = {"key": key, "target": target, "year": year, "watch_evening": evening.isoformat(),
+                               "sent_unix": int(r["result"]["date"]), "message_id": r["result"].get("message_id"),
+                               "listen_until": until.strftime("%Y-%m-%dT%H:%M:%SZ"), "done": False}
+    return True
+
+
+def apply_local_answer(state: dict, answer: str) -> str:
+    t = state["telegram_local"]
+    key, name = t["key"], MONTH_NAME[t["target"]]
+    e = state.setdefault("local", {}).get(key)
+    if answer == "ok":
+        if not e:
+            return "There is no local result to confirm yet — tap the day it begins."
+        e["confirmed_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_and_push(state, f"moon: owner confirmed local {name} {t['year']}")
+        return "✅ Thanks — keeping it as it is."
+    start = date.fromisoformat(answer)
+    if e and e.get("start") == answer:
+        return f"That's already what the units have: {name} begins {_fmt(start)}."
+    state["local"][key] = {"start": answer, "seen": None, "watch_evening": t["watch_evening"],
+                           "basis": "corrected by the owner on Telegram", "uk": (e or {}).get("uk"),
+                           "morocco": (e or {}).get("morocco"),
+                           "decided_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           "decided_on": datetime.now(timezone.utc).date().isoformat()}
+    save_and_push(state, f"moon: owner correction — local {name} {t['year']} begins {answer}")
+    return f"✏️ Corrected: local moon sighting — {name} begins {_fmt(start)}. Units follow within about 10 minutes."
+
+
+def _parse_local_answer(upd: dict, key: str, message_id=None):
+    cq = upd.get("callback_query")
+    if not cq:
+        return None, None
+    msg = cq.get("message") or {}
+    parts = str(cq.get("data", "")).split("|")
+    if len(parts) != 3 or parts[0] != "ml" or parts[1] != key:
+        return None, None
+    if (message_id is not None and msg.get("message_id") != message_id) or \
+            str((msg.get("chat") or {}).get("id", "")) != _chat_id():
+        return None, cq.get("id")
+    a = parts[2]
+    if a == "ok" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", a):
+        return a, cq.get("id")
+    return None, cq.get("id")
+
+
+def _saudi_watch(state: dict, now: datetime) -> dict | None:
+    """Tonight's Saudi watch, or None when there is nothing to watch for."""
+    if not (WATCH_FROM_UTC <= now.hour < STOP_AT_UTC[0]):
+        return None
+    makkah_today = now.astimezone(MAKKAH).date()
+    day, month, year = hijri_for(makkah_today)
+    if month not in WATCH or day not in (28, 29, 30):
+        print(f"{makkah_today}: {day}/{month}/{year} AH — not a watch evening")
+        return None
+    target = WATCH[month]
+    key = f"{year}-{target:02d}"
+    have = state["months"].get(key)
+    # A "not found" default written on an earlier evening is provisional: AlAdhan's
+    # day count can be a day off Saudi Arabia's, so keep watching for the real one.
+    provisional = bool(have) and str(have.get("basis", "")).startswith("default") \
+        and have.get("watch_evening") != makkah_today.isoformat()
+    if have and not provisional:
+        print(f"{key} already decided: {have}")
+        return None
+    may_default = day in (29, 30) and not have
+    print(f"Watching for {MONTH_NAME[target]} {year} (AlAdhan day {day}); default allowed: {may_default}")
+    return {"day": makkah_today, "target": target, "year": year, "key": key, "have": have,
+            "may_default": may_default, "seen_any": False, "evidence": {}, "status": "waiting", "rc": 0}
+
+
+def _saudi_step(state: dict, w: dict) -> None:
+    """One poll of the Saudi sources; sets w["status"] to "decided" or "ended"."""
+    day, target, year, key = w["day"], w["target"], w["year"], w["key"]
+    items = fetch_x(day) + fetch_telegram(day) + fetch_news(day)
+    for i in items:
+        if classify(i["text"], day, target, i.get("trusted") or i.get("outlet") in SAUDI_OUTLETS):
+            w["evidence"][i["text"]] = i
+    w["seen_any"] |= any(re.search(r"crescent|sighting|moon", i["text"], re.I) and
+                         _SAUDI.search(i["text"]) for i in items)
+    d = decide(items, day, target)
+    t = datetime.now(timezone.utc)
+    if d:
+        d["decided_utc"] = t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        state["months"][key] = d
+        save_and_push(state, f"moon: {MONTH_NAME[target]} {year} begins {d['start']} "
+                             f"({'seen' if d['seen'] else 'not seen'}; {d['basis']})")
+        print(json.dumps(d, indent=2, ensure_ascii=False))
+        if telegram_ask(state, key, target, year, day, d):
+            save_and_push(state, "moon: result sent to the owner on Telegram")
+        w["status"] = "decided"
+        return
+    if w["may_default"] and w["seen_any"] and (t.hour, t.minute) >= DEFAULT_AT_UTC:
+        d = {"start": (day + timedelta(days=2)).isoformat(), "seen": False,
+             "watch_evening": day.isoformat(), "basis": "default: no announcement found, 30 days completed",
+             "sources": [], "decided_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        state["months"][key] = d
+        save_and_push(state, f"moon: {MONTH_NAME[target]} {year} begins {d['start']} (default — no announcement found)")
+        print("No announcement found — wrote the 30-day default", file=sys.stderr)
+        if telegram_ask(state, key, target, year, day, d, list(w["evidence"].values())):
+            save_and_push(state, "moon: default sent to the owner on Telegram")
+        else:
+            w["rc"] = 1   # no Telegram: GitHub's failure email is the alert
+        w["status"] = "decided"
+        return
+    if (t.hour, t.minute) >= STOP_AT_UTC:
+        print("Watch ended with no decision", file=sys.stderr)
+        asked_before = (state.get("telegram") or {}).get("key") == key
+        # Ask when it matters: a 29th/30th with nothing at all, or any evening (even
+        # AlAdhan's 28th, which can be Saudi Arabia's 29th) with partial evidence.
+        # Not again on a later evening of the same month with nothing new.
+        if (w["evidence"] or (w["may_default"] and not asked_before)) and \
+                telegram_ask(state, key, target, year, day, w["have"], list(w["evidence"].values())):
+            save_and_push(state, "moon: no result — asked the owner on Telegram")
+        elif (w["may_default"] or w["evidence"]) and not asked_before:
+            w["rc"] = 1
+        w["status"] = "ended"
+
+
 def main() -> int:
     if os.environ.get("MOONWATCH_SELFTEST") == "true":
         return selftest()
@@ -577,83 +944,37 @@ def main() -> int:
         state["heartbeat_utc"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         save_and_push(state, "chore(moon): monthly heartbeat")
 
-    # Watching happens only 12:00–21:00 UTC (15:00–24:00 Makkah, all on one Makkah
-    # date). Starts outside those hours only listen for the owner's Telegram answer.
-    if not (WATCH_FROM_UTC <= now.hour < STOP_AT_UTC[0]):
-        if _listen_window_open(state):
-            telegram_listen(state)
-        return 0
-
-    day, month, year = hijri_for(makkah_today)
-    if month not in WATCH or day not in (28, 29, 30):
-        print(f"{makkah_today}: {day}/{month}/{year} AH — not a watch evening")
-        if _listen_window_open(state):
-            telegram_listen(state)
-        return 0
-    target = WATCH[month]
-    key = f"{year}-{target:02d}"
-    have = state["months"].get(key)
-    # A "not found" default written on an earlier evening is provisional: AlAdhan's
-    # day count can be a day off Saudi Arabia's, so keep watching for the real one.
-    provisional = bool(have) and str(have.get("basis", "")).startswith("default") \
-        and have.get("watch_evening") != makkah_today.isoformat()
-    if have and not provisional:
-        print(f"{key} already decided: {have}")
-        if _listen_window_open(state):
-            telegram_listen(state)
-        return 0
-    may_default = day in (29, 30) and not have
-    print(f"Watching for {MONTH_NAME[target]} {year} (AlAdhan day {day}); default allowed: {may_default}")
-
-    seen_any_session = False
-    evidence = {}
+    # Saudi watching happens 12:00–21:00 UTC (15:00–24:00 Makkah); local moon sighting
+    # 15:00–23:50 UTC on the Saudi evening and the next. Owner answers on Telegram are
+    # read throughout, and after both are done until the listen window closes.
+    try:
+        saudi = _saudi_watch(state, now)
+    except Exception as ex:                          # never let the Saudi side stop the local watch
+        print(f"saudi watch: {type(ex).__name__}: {ex}", file=sys.stderr)
+        saudi = {"status": "error", "rc": 1}
     while True:
-        items = fetch_x(makkah_today) + fetch_telegram(makkah_today) + fetch_news(makkah_today)
-        for i in items:
-            if classify(i["text"], makkah_today, target, i.get("trusted") or i.get("outlet") in SAUDI_OUTLETS):
-                evidence[i["text"]] = i
-        seen_any_session |= any(re.search(r"crescent|sighting|moon", i["text"], re.I) and
-                                _SAUDI.search(i["text"]) for i in items)
-        d = decide(items, makkah_today, target)
-        if d:
-            d["decided_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            state["months"][key] = d
-            save_and_push(state, f"moon: {MONTH_NAME[target]} {year} begins {d['start']} "
-                                 f"({'seen' if d['seen'] else 'not seen'}; {d['basis']})")
-            print(json.dumps(d, indent=2, ensure_ascii=False))
-            if telegram_ask(state, key, target, year, makkah_today, d):
-                save_and_push(state, "moon: result sent to the owner on Telegram")
-                telegram_listen(state)
-            return 0
+        if saudi and saudi["status"] == "waiting":
+            try:
+                _saudi_step(state, saudi)
+            except Exception as ex:
+                print(f"saudi step: {type(ex).__name__}: {ex}", file=sys.stderr)
+                saudi["status"], saudi["rc"] = "error", 1
         t = datetime.now(timezone.utc)
-        if may_default and seen_any_session and (t.hour, t.minute) >= DEFAULT_AT_UTC:
-            d = {"start": (makkah_today + timedelta(days=2)).isoformat(), "seen": False,
-                 "watch_evening": makkah_today.isoformat(), "basis": "default: no announcement found, 30 days completed",
-                 "sources": [], "decided_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ")}
-            state["months"][key] = d
-            save_and_push(state, f"moon: {MONTH_NAME[target]} {year} begins {d['start']} (default — no announcement found)")
-            print("No announcement found — wrote the 30-day default", file=sys.stderr)
-            if telegram_ask(state, key, target, year, makkah_today, d, list(evidence.values())):
-                save_and_push(state, "moon: default sent to the owner on Telegram")
-                telegram_listen(state)
-                return 0
-            return 1   # no Telegram: GitHub's failure email is the alert
+        local = local_jobs(state, t)
+        for key in local:
+            try:
+                local_step(state, key, t)
+            except Exception as ex:                  # never let the local watch stop the Saudi one
+                print(f"local {key}: {type(ex).__name__}: {ex}", file=sys.stderr)
+        if not local and not (saudi and saudi["status"] == "waiting"):
+            break
         if time.monotonic() - RUN_STARTED > RUN_BUDGET_S:
             print("Run time used up — the next scheduled start carries on watching")
             return 0
-        if (t.hour, t.minute) >= STOP_AT_UTC:
-            print("Watch ended with no decision", file=sys.stderr)
-            asked_before = (state.get("telegram") or {}).get("key") == key
-            # Ask when it matters: a 29th/30th with nothing at all, or any evening (even
-            # AlAdhan's 28th, which can be Saudi Arabia's 29th) with partial evidence.
-            # Not again on a later evening of the same month with nothing new.
-            if (evidence or (may_default and not asked_before)) and \
-                    telegram_ask(state, key, target, year, makkah_today, have, list(evidence.values())):
-                save_and_push(state, "moon: no result — asked the owner on Telegram")
-                telegram_listen(state)
-                return 0
-            return 1 if (may_default or evidence) and not asked_before else 0
-        time.sleep(POLL_SECONDS)
+        if not telegram_poll(state, timeout=POLL_SECONDS - 10):
+            time.sleep(POLL_SECONDS)
+    telegram_listen(state)
+    return saudi["rc"] if saudi else 0
 
 
 if __name__ == "__main__":

@@ -129,15 +129,29 @@ is coming. Let each month fall, because it ends the date.
 - **Comparison, agrees:** 13 + *Monday* + *the eighth* + *of February*
 - **Comparison, differs:** 16 + *Tuesday* + *the ninth* + *of February* + 19
 
-## When it plays
+## When it plays (owner decisions, 11 Dec 2026; built in v1.16.24)
 
-- **Main announcement:** as soon as the result reaches the unit, then again
-  just before that evening's Maghrib and Isha adhans.
-- **Comparison (UK units on the Saudi setting):** once, when the UK local
-  result arrives.
-- **Quiet hours:** the date and schedule update at once, but the unit stays
-  silent. It plays after Fajr only if it's still useful: a Ramadan start that
-  has already begun is not announced.
+- **As soon as the result reaches the unit, at any hour**, even after 22:00. It cuts
+  in on dhikr, Quran or other content, but never on an adhan:
+  - If an adhan is due within 5 minutes, it plays first, provided it can finish 60 s
+    before the adhan.
+  - If there isn't time to finish first, or an adhan is playing, it waits for the adhan,
+    its dua and (on Eid evenings) the takbeeraat to finish.
+- **Then every hour, and just before the Maghrib and Isha adhans** that come after it.
+  Repeats steer clear of other scheduled audio.
+- **Until 22:00**, or until just before the Isha adhan when Isha is later than 22:00
+  (that is the last play).
+  - An hourly play within 20 minutes of another play or an adhan is skipped.
+  - No repeats between the cut-off and 08:00.
+- **Every day up to the day before the start** gets these plays. For example, "not
+  seen" on Saturday means Ramadan on Monday, so Sunday (the first taraweeh) gets them too.
+  News on the first day itself plays once.
+- **Units with "silence everything at night"**: a play that arrives during quiet hours
+  waits until they end.
+- **Every repeat is the full message.** When the UK local result arrives (UK units
+  on the Saudi setting), or a correction, it starts again with the new message.
+- **Never at the suhoor alarm.** A calculated date or a "no announcement found"
+  default is never spoken; the dashboard shows it as **Expected**.
 
-The six v1 clips (`moon_*_seen` / `moon_*_not_seen`) stay on the units until
-these pieces are recorded and v2 ships. They are retired after that.
+The six v1 clips (`moon_*_seen` / `moon_*_not_seen`) stay in the repo for units
+still on v1.16.22–23; v1.16.24 uses only these pieces.

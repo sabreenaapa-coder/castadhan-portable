@@ -118,6 +118,7 @@ def run():
     print(("PASS" if clash is None else "FAIL") + "  sources that disagree do not decide")
     fails += clash is not None
     fails += telegram_checks()
+    fails += local_checks()
     print(f"\n{'ALL PASS' if not fails else f'{fails} FAILED'}")
     return 1 if fails else 0
 
@@ -173,6 +174,76 @@ def telegram_checks() -> int:
         mw.MOON_FILE = real_file
         for k in ("MOONWATCH_NO_PUSH", "MOONWATCH_NO_TELEGRAM", "TELEGRAM_CHAT_ID"):
             os.environ.pop(k, None)
+    return fails
+
+
+def _ics(*events):
+    out = ["BEGIN:VCALENDAR"]
+    for d, summary in events:
+        out += ["BEGIN:VEVENT", f"DTSTART;VALUE=DATE:{d:%Y%m%d}", f"SUMMARY:{summary}", "END:VEVENT"]
+    return "\r\n".join(out + ["END:VCALENDAR"])
+
+
+def local_checks():
+    """Local moon sighting (UK units): the earlier of Morocco's date and the UK naked-eye date."""
+    import moonwatch as mw
+    from datetime import datetime, timezone
+    at = lambda d, h, m=0: datetime(d.year, d.month, d.day, h, m, tzinfo=timezone.utc)
+    checks = []
+    E = date(2026, 2, 17)                                  # Ramadan 1447: Saudi evening
+    # Feed excerpts in the New Crescent Society's own wording (from its calendar).
+    seen_next = _ics((date(2026, 2, 17), "29 Sha'ban 1447"), (date(2026, 2, 18), "30 Sha'ban 1447"),
+                     (date(2026, 2, 19), "1 Ramadan 1447 • Month Begins"))
+    uk = mw.parse_uk(seen_next, E, 9)
+    checks.append(("UK: '30 Sha'ban' then '1 Ramadan' = not seen on the 17th, begins the 19th",
+                   uk and uk["start"] == "2026-02-19" and uk["seen"] is False and uk["watch_evening"] == "2026-02-17"))
+    thirty_only = _ics((date(2026, 2, 17), "29 Sha'ban 1447 • Moon Sighting"), (date(2026, 2, 18), "30 Sha'ban 1447"))
+    uk2 = mw.parse_uk(thirty_only, E, 9)
+    checks.append(("UK: '30 Sha'ban' alone already gives the start", uk2 and uk2["start"] == "2026-02-19"))
+    eid = _ics((date(2024, 4, 9), "29 Ramadan 1445"), (date(2024, 4, 10), "1 Shawwal 1445 • Eid al-Fitr"))
+    uk3 = mw.parse_uk(eid, date(2024, 4, 8), 10)
+    checks.append(("UK: Eid al-Fitr's own wording is read", uk3 and uk3["start"] == "2024-04-10" and uk3["seen"]))
+    checks.append(("UK: nothing confirmed yet = no result",
+                   mw.parse_uk(_ics((E, "29 Sha'ban 1447 • Moon Sighting")), E, 9) is None))
+    # Morocco headlines.
+    mo = [{"outlet": "Morocco World News", "text": "Morocco: Ramadan crescent sighted, fasting begins Thursday"},
+          {"outlet": "Hespress English", "text": "Morocco announces Thursday, February 19 as first day of Ramadan"}]
+    d = mw.decide_morocco(mo, date(2026, 2, 18), 9)
+    checks.append(("Morocco: two outlets agreeing decide", d and d["start"] == "2026-02-19" and d["seen"]))
+    checks.append(("Morocco: one outlet alone does not", mw.decide_morocco(mo[:1], date(2026, 2, 18), 9) is None))
+    checks.append(("Morocco: 'to conduct moon sighting on Sunday' is not a result",
+                   mw.classify_morocco("Eid Al Adha: Morocco to Conduct Dhul-Hijjah Moon Sighting on Sunday",
+                                       date(2026, 5, 16), 12) is None))
+    checks.append(("Morocco: Saudi news is not Morocco's",
+                   mw.classify_morocco("Saudi Arabia Will Celebrate Eid Al Adha on May 27", date(2026, 5, 17), 12) is None))
+    # The rule and its timing.
+    r = lambda start, ev, seen: {"start": start, "seen": seen, "watch_evening": ev, "basis": "x"}
+    early = r("2026-02-18", "2026-02-17", True)
+    checks.append(("seen on the first evening decides at once (nothing can be earlier)",
+                   (mw.local_decide(early, None, E, at(E, 19)) or {}).get("start") == "2026-02-18"))
+    late = r("2026-02-19", "2026-02-17", False)
+    checks.append(("'not seen' from one source waits for the other before 22:30 UTC",
+                   mw.local_decide(late, None, E, at(E, 21)) is None))
+    checks.append(("...and decides once 22:30 UTC passes with nothing from the other",
+                   (mw.local_decide(late, None, E, at(E, 22, 31)) or {}).get("start") == "2026-02-19"))
+    both = mw.local_decide(r("2026-02-20", "2026-02-18", False), r("2026-02-19", "2026-02-18", True), E, at(E, 20))
+    checks.append(("both known: the earlier start wins", both and both["start"] == "2026-02-19"))
+    same = mw.local_decide(r("2026-02-19", "2026-02-18", True), r("2026-02-19", "2026-02-18", True), E, at(E, 20))
+    checks.append(("both agree: says so", same and "agree" in same["basis"]))
+    # Owner's Telegram buttons for the local result.
+    cb = lambda data, mid: {"update_id": 1, "callback_query": {"id": "c", "data": data,
+                                                              "message": {"message_id": mid, "chat": {"id": 555}}}}
+    os.environ["TELEGRAM_CHAT_ID"] = "555"
+    try:
+        checks.append(("local button: a day counts", mw._parse_local_answer(cb("ml|1448-09|2027-02-08", 9), "1448-09", 9)[0] == "2027-02-08"))
+        checks.append(("local button: an older message is ignored", mw._parse_local_answer(cb("ml|1448-09|ok", 8), "1448-09", 9)[0] is None))
+        checks.append(("local button: a Saudi button is not a local answer", mw._parse_local_answer(cb("mw|1448-09|seen", 9), "1448-09", 9)[0] is None))
+    finally:
+        os.environ.pop("TELEGRAM_CHAT_ID", None)
+    fails = 0
+    for name, ok in checks:
+        print(("PASS" if ok else "FAIL") + "  local: " + name)
+        fails += not ok
     return fails
 
 

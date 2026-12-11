@@ -1,9 +1,9 @@
 from datetime import date, timedelta
 
-R29 = date(2027, 2, 7)     # Sun — Saudi 29 Sha'ban 1448 (assumed)
+R29 = date(2027, 2, 6)     # Sat — Saudi 29 Sha'ban 1448 (Umm al-Qura; conjunction after sunset → likely not seen)
 S29 = date(2027, 3, 8)     # Mon — 29 Ramadan if Ramadan began Mon 8 Feb
 D29 = date(2027, 5, 6)     # Thu — 29 Dhul Qa'dah (assumed)
-RAMADAN_ON_FILE = {"1448-09": {"start": "2027-02-08", "seen": True, "watch_evening": "2027-02-07",
+RAMADAN_ON_FILE = {"1448-09": {"start": "2027-02-08", "seen": False, "watch_evening": "2027-02-06",
                                "basis": "trusted account", "sources": []}}
 
 
@@ -11,19 +11,19 @@ def build(P, at, Scenario):
     prep = lambda d: P("tg", at(d, "14:20"), "Preparations to sight the crescent have started in Saudi Arabia. "
                                              "Watch this space for latest updates!")
     precall = lambda d: [P("rss", at(d, "09:00", -1) + timedelta(hours=6),
-                           "Saudi Supreme Court calls on Muslims to sight the crescent moon on Sunday evening"),
+                           "Saudi Supreme Court calls on Muslims to sight the crescent moon on Saturday evening"),
                          P("tg", at(d, "15:00", -1), "The Supreme Court in Saudi Arabia calls on Muslims to look out "
                                                      "for the crescent moon tomorrow evening.")]
     R_SEEN = lambda d, t="15:00", kind="tg": P(kind, at(d, t), "BREAKING NEWS | The crescent moon has been sighted in "
                                                "Saudi Arabia. Therefore, Ramadhān 1448 will begin tonight.")
     R_NOT = lambda d, t="15:10", kind="tg": P(kind, at(d, t), "NEWS | The crescent moon has NOT been sighted in Saudi "
-                                              "Arabia. Subsequently, #Ramadan will commence on Tuesday, 9th February 2027.")
+                                              "Arabia. Subsequently, #Ramadan will commence on Monday, 8th February 2027.")
     news_seen = lambda d, t1="15:40", t2="16:10": [
-        P("rss", at(d, t1), "Saudi Arabia announces Ramadan begins Monday after crescent sighted", "Arab News", False),
-        P("gnews", at(d, t2), "Ramadan crescent sighted, fasting begins Monday", "Saudi Gazette", False)]
+        P("rss", at(d, t1), "Saudi Arabia announces Ramadan begins Sunday after crescent sighted", "Arab News", False),
+        P("gnews", at(d, t2), "Ramadan crescent sighted, fasting begins Sunday", "Saudi Gazette", False)]
     news_not = lambda d: [
-        P("rss", at(d, "15:40"), "Ramadan crescent not sighted in Saudi Arabia; fasting begins Tuesday", "Arab News", False),
-        P("gnews", at(d, "16:10"), "Saudi Arabia: Ramadan moon not sighted, Ramadan to begin Tuesday", "Saudi Gazette", False)]
+        P("rss", at(d, "15:40"), "Ramadan crescent not sighted in Saudi Arabia; fasting begins Monday", "Arab News", False),
+        P("gnews", at(d, "16:10"), "Saudi Arabia: Ramadan moon not sighted, Ramadan to begin Monday", "Saudi Gazette", False)]
 
     S = []
     S.append(Scenario("01 Ramadan, seen, everything normal, you tap 'That's right'", R29, 9, True,
@@ -82,4 +82,25 @@ def build(P, at, Scenario):
                                        "1st Dhul Hijjah will be Saturday 8th May 2027. Eid Al-Adha: 17 May 2027")
     S.append(Scenario("24 Dhul Hijjah, seen (with Arafah/Eid dates in the post)", D29, 12, True, posts=[DH_SEEN]))
     S.append(Scenario("25 Dhul Hijjah, NOT seen", D29, 12, False, posts=[DH_NOT]))
+
+    # Local moon sighting (UK units): the earlier of Morocco's date and the UK naked-eye date.
+    sun, mon, tue = R29 + timedelta(days=1), R29 + timedelta(days=2), R29 + timedelta(days=3)
+    MA = lambda d, t, text: [P("ma", at(d, t), text, "Morocco World News", False),
+                             P("ma", at(d, t, 0) + timedelta(minutes=25), text.replace("Morocco:", "Morocco announces"),
+                               "Hespress English", False)]
+    S.append(Scenario("26 Local: UK and Morocco both not seen on Sat → Mon 8 Feb (agrees with Saudi)", R29, 9, False,
+                      posts=[prep(R29), R_NOT(R29)] + news_not(R29)
+                      + MA(R29, "20:30", "Morocco: Ramadan crescent not sighted, fasting begins Monday"),
+                      uk=[(at(R29, "21:40"), sun, "30 Sha'ban 1448")], local_truth=mon))
+    S.append(Scenario("27 Local: UK and Morocco look on Sun, neither sees → Tue 9 Feb (differs from Saudi)", R29, 9, False,
+                      posts=[prep(R29), R_NOT(R29)] + news_not(R29)
+                      + MA(sun, "20:30", "Morocco: Ramadan crescent not sighted, fasting begins Tuesday"),
+                      uk=[(at(sun, "21:30"), mon, "30 Sha'ban 1448")], local_truth=tue))
+    S.append(Scenario("28 Local: Morocco sees on Sun → Mon 8 Feb; UK calendar only updates next morning", R29, 9, False,
+                      posts=[prep(R29), R_NOT(R29)] + news_not(R29)
+                      + MA(sun, "20:10", "Morocco: Ramadan crescent sighted, fasting begins Monday"),
+                      uk=[(at(mon, "08:30"), mon, "1 Ramadan 1448 • Month Begins")], local_truth=mon))
+    S.append(Scenario("29 Local: nothing from UK or Morocco; you tap 'Begins Tue 09 Feb' on Telegram", R29, 9, False,
+                      posts=[prep(R29), R_NOT(R29)] + news_not(R29),
+                      owner=[(at(sun, "22:45"), "local:" + tue.isoformat())], local_truth=tue))
     return S

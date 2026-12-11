@@ -264,8 +264,10 @@ DEFAULT_CONFIG = {
         # v1.16.19: the dua after the adhan plays straight after every adhan
         # (all five prayers). On by default; switched off on the Adhan tab.
         'dua_after_adhan': True,
-        # v1.16.22: say the Saudi moon announcement once, after the next adhan.
+        # v1.16.22: speak the moon announcement (v1.16.24: dated, hourly until 22:00).
         'moon_announcement': True,
+        # v1.16.24: 'saudi' (default) or 'local' — local moon sighting, UK units only.
+        'moon_follow': 'saudi',
         # v1.6.2: 'inclusive' (default) = Fajr 9 → Asr 13 Dhū al-Hijjah
         # 'strict' = 10-12 only (the pre-v1.6.2 behaviour, narrower scholarly view).
         # Doesn't affect Eid al-Fitr — that's always 1 Shawwal except Maghrib.
@@ -3472,7 +3474,8 @@ def local_media_url(relpath: str) -> str:
     path (AP / client isolation). Only used for files present in the repo tree."""
     rel = relpath.lstrip("/")
 
-    if RULES.get("cast_media_from_internet") and os.path.isfile(os.path.join(ROOT, rel)):
+    if RULES.get("cast_media_from_internet") and os.path.isfile(os.path.join(ROOT, rel)) \
+            and not rel.startswith("audio/moon_v2/built/"):   # v1.16.24: made on the unit, not in the repo
         return "https://raw.githubusercontent.com/sabreenaapa-coder/castadhan-portable/main/" + quote(rel)
 
     ip = "127.0.0.1"
@@ -4790,13 +4793,14 @@ _MOON_URL = "https://raw.githubusercontent.com/sabreenaapa-coder/castadhan-porta
 _MOON_FILE = os.path.join(os.path.dirname(_LAST_TIMES_FILE), "moon.json")
 _MOON_MONTH_NAME = {9: "Ramadan", 10: "Shawwal (Eid al-Fitr)", 12: "Dhul Hijjah"}
 _moon_months = {}            # "1448-09" -> entry with start as a date
+_moon_local = {}             # v1.16.24: local moon sighting results (UK units), same shape
 _moon_etag = None
 _moon_fail_logged_at = 0.0
 
 
-def _parse_moon(doc) -> dict:
+def _parse_moon(doc, section: str = "months") -> dict:
     out = {}
-    for key, e in ((doc or {}).get("months") or {}).items():
+    for key, e in ((doc or {}).get(section) or {}).items():
         try:
             y, m = (int(x) for x in key.split("-"))
             if m in (9, 10, 12):
@@ -4807,10 +4811,11 @@ def _parse_moon(doc) -> dict:
 
 
 def _load_moon_file():
-    global _moon_months
+    global _moon_months, _moon_local
     try:
         with open(_MOON_FILE) as f:
-            _moon_months = _parse_moon(json.load(f))
+            doc = json.load(f)
+        _moon_months, _moon_local = _parse_moon(doc), _parse_moon(doc, "local")
         if _moon_months:
             log.info(f"🌙 Saudi announcements on file: {', '.join(sorted(_moon_months))}")
     except FileNotFoundError:
@@ -4819,21 +4824,38 @@ def _load_moon_file():
         log.error(f"🌙 moon.json unreadable: {e}")
 
 
+_UK_COUNTRIES = {"uk", "gb", "gbr", "united kingdom", "great britain", "britain", "england",
+                 "scotland", "wales", "northern ireland"}
+_UK_TIMEZONES = {"Europe/London", "Europe/Belfast", "Europe/Jersey", "Europe/Guernsey", "Europe/Isle_of_Man"}
+
+
+def _unit_is_uk() -> bool:
+    """v1.16.24: local moon sighting is offered to UK units only (owner decision)."""
+    return str(COUNTRY or "").strip().lower() in _UK_COUNTRIES or str(TZ or "") in _UK_TIMEZONES
+
+
+def _moon_mode() -> str:
+    """'local' (UK units that chose local moon sighting) or 'saudi' (everyone else)."""
+    return "local" if RULES.get("moon_follow") == "local" and _unit_is_uk() else "saudi"
+
+
 def moon_override_for(d: date) -> Optional[dict]:
-    """Hijri date for civil day d from a Saudi announcement on file, or None.
+    """Hijri date for civil day d from an announcement on file, or None.
+    Saudi Arabia's, or local moon sighting's for a UK unit set to follow it.
     - The watch evening itself is the 29th of the month before.
     - "Not seen": the next day is the 30th of the month before.
     - From the announced start: day 1, 2, ... for 30 days (with no later
       announcement the month is taken to complete 30 days)."""
+    table = _moon_local if _moon_mode() == "local" else _moon_months
     best = None
-    for e in _moon_months.values():
+    for e in table.values():
         n = (d - e["start"]).days
         if 0 <= n < 30 and (best is None or e["start"] > best[0]["start"]):
             best = (e, n)
     if best:
         e, n = best
         return {"day": n + 1, "month": e["month"], "year": e["year"]}
-    for e in _moon_months.values():
+    for e in table.values():
         try:
             watch = date.fromisoformat(e.get("watch_evening") or "")
         except ValueError:
@@ -4858,15 +4880,43 @@ def api_hijri():
     h = _hijri_from_gregorian_day(d)
     if not h:
         return jsonify({"ok": False}), 503
+    by = "local moon sighting" if _moon_mode() == "local" else "saudi announcement"
     return jsonify({"ok": True, "date": d.isoformat(), "day": h["day"], "month": h["month"],
                     "year": h["year"], "month_name": HIJRI_MONTHS[h["month"] - 1],
-                    "source": "saudi announcement" if moon_override_for(d) else "calendar"})
+                    "source": by if moon_override_for(d) else "calendar",
+                    "follow": _moon_mode(), "uk": _unit_is_uk(), "banner": _moon_banner(d)})
+
+
+def _moon_banner(today: date) -> Optional[str]:
+    """v1.16.24: one line for the dashboard about the next Ramadan / Eid / Dhul Hijjah
+    start in the coming 3 days: the announcement as spoken, or the Expected date."""
+    try:
+        p = _moon_pending_read()
+        if p and p.get("evening") == today.isoformat() and p.get("parts"):
+            return "🌙 " + _moon_text(p["parts"])
+        for i in range(0, 4):
+            dd = today + timedelta(days=i)
+            h = _hijri_from_gregorian_day(dd)
+            if not h:
+                break                                   # offline: don't stack up failing lookups
+            if h["day"] != 1 or h["month"] not in (9, 10, 12):
+                continue
+            key = f"{h['year']}-{h['month']:02d}"
+            parts = _moon_message(key, today)
+            if parts:
+                return "🌙 " + _moon_text(parts)
+            name = {9: "Ramadan begins", 10: "Eid al-Fitr is", 12: "Dhul Hijjah begins"}[h["month"]]
+            when = "today" if i == 0 else f"on {dd:%A} {dd.day} {dd:%B}"
+            return f"🌙 Expected: {name} {when} — not announced yet."
+    except Exception as ex:
+        log.debug(f"moon banner: {ex}")
+    return None
 
 
 def refresh_moon_announcements():
     """Fetch moon/moon.json; on change, save it, drop cached Hijri dates and
     tell the owner. Quiet when nothing changed; failures logged once an hour."""
-    global _moon_months, _moon_etag, _moon_fail_logged_at
+    global _moon_months, _moon_local, _moon_etag, _moon_fail_logged_at
     try:
         r = requests.get(_MOON_URL, timeout=REQUEST_TIMEOUT,
                          headers={"If-None-Match": _moon_etag} if _moon_etag else {})
@@ -4874,19 +4924,28 @@ def refresh_moon_announcements():
             return
         r.raise_for_status()
         doc = r.json()
-        new = _parse_moon(doc)
-        _moon_etag = r.headers.get("ETag")
+        new, new_local = _parse_moon(doc), _parse_moon(doc, "local")
+        etag = r.headers.get("ETag")
         # v1.16.23: a change of result or of its basis counts too (a default the owner
         # confirms or corrects on Telegram keeps the same start but must be announced).
         changed = [k for k in new if k not in _moon_months or any(
             new[k].get(f) != _moon_months[k].get(f) for f in ("start", "seen", "basis"))]
-        if not changed and new.keys() == _moon_months.keys():
+        # v1.16.24: local moon sighting results (only the start matters to the units).
+        changed_local = [k for k in new_local if k not in _moon_local or
+                         new_local[k]["start"] != _moon_local[k]["start"]]
+        if not changed and not changed_local and new.keys() == _moon_months.keys() \
+                and new_local.keys() == _moon_local.keys():
+            _moon_etag = etag
             return
-        tmp = _MOON_FILE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(doc, f)
-        os.replace(tmp, _MOON_FILE)
-        _moon_months = new
+        _moon_months, _moon_local = new, new_local       # applied even if the save below fails
+        _moon_etag = etag
+        try:
+            tmp = _MOON_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(doc, f)
+            os.replace(tmp, _MOON_FILE)
+        except OSError as ex:
+            log.error(f"🌙 Could not save moon.json ({ex}) — using the new results from memory")
         _hijri_cache.clear()
         _ramadan_cache["date"] = None
         today = now_local().date()
@@ -4897,8 +4956,20 @@ def refresh_moon_announcements():
                    f"{e.get('basis', '')})")
             log.info(f"🌙 {msg}")
             if e["start"] >= today - timedelta(days=1):      # not for old back-filled entries
-                _telegram_send(f"🌙 CastAdhan ({_site_label()}): {msg}. Schedule follows it.")
-            _moon_queue_announcement(k, e, today)
+                _telegram_send(f"🌙 CastAdhan ({_site_label()}): {msg}. "
+                               + ("Schedule follows it." if _moon_mode() == "saudi" else
+                                  "This unit follows local moon sighting."))
+        if _unit_is_uk():
+            for k in sorted(changed_local):
+                e = new_local[k]
+                msg = f"Local moon sighting: {_MOON_MONTH_NAME[e['month']]} {e['year']} begins {e['start']:%a %d %b %Y} ({e.get('basis', '')})"
+                log.info(f"🌙 {msg}")
+                if e["start"] >= today - timedelta(days=1):
+                    _telegram_send(f"🌙 CastAdhan ({_site_label()}): {msg}. "
+                                   + ("Schedule follows it." if _moon_mode() == "local" else
+                                      "This unit follows Saudi Arabia."))
+        for k in sorted(set(changed) | set(changed_local)):
+            _moon_announce_check(k, today)
         _moon_resync_suhoor()
     except Exception as e:
         if time.monotonic() - _moon_fail_logged_at > 3600:
@@ -6066,7 +6137,7 @@ def schedule_today():
         schedule_twilight_scan()
         schedule_daily_summary()  # v1.8.0: Telegram daily digest
         schedule_moon_watch()     # v1.16.21: Saudi crescent announcements
-        _moon_schedule_pre_adhan()  # v1.16.23: say it again before Maghrib and Isha
+        _moon_schedule_plan()  # v1.16.24: the evening's repeats survive a restart
 
         # v1.9.8: register today's scheduled_audio (Quran Programs) jobs.
         # Reads config.yaml `scheduled_audio` map, computes absolute fire
@@ -6307,7 +6378,11 @@ def _play_to_targets(media_relpath: str, target: Optional[str] = None, audio_typ
                 return 0
 
             targeted = len(casts)
+            began = now_local()
             for cast in casts:
+                if audio_type == "moon_announcement" and _moon_last_adhan_at and _moon_last_adhan_at >= began:
+                    log.info("🌙 An adhan began — the announcement is not sent to the remaining speakers")
+                    break
                 if play_on_cast(cast, url, _speaker_volume(cast.name), audio_type, prayer_name):
                     played += 1
                     casts_played.append(cast)
@@ -6523,7 +6598,8 @@ def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[s
     (keeps the JSONL lean; absence of FAIL_VERIFIED == verified-or-unverifiable)."""
     if not casts:
         return
-    if not (audio_type == "adhan" or (audio_type or "").startswith("scheduled:")):
+    # v1.16.24: the moon announcement is checked (and retried once) like the adhan.
+    if not (audio_type in ("adhan", "moon_announcement") or (audio_type or "").startswith("scheduled:")):
         return
 
     started_at = time.time()
@@ -6557,10 +6633,10 @@ def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[s
             if shutdown_event.is_set():
                 return
             playing = _playing_now()
-            if (not playing and audio_type == "adhan" and media_url
+            if (not playing and audio_type in ("adhan", "moon_announcement") and media_url
                     and _last_stop_ts < started_at and not _scheduler_held()
                     and not shutdown_event.is_set()):
-                log.warning(f"🔁 Adhan {prayer_name or ''} not playing 10s after the play "
+                log.warning(f"🔁 {'Adhan' if audio_type == 'adhan' else 'Moon announcement'} {prayer_name or ''} not playing 10s after the play "
                             f"command — retrying once on {[c.name for c in casts]}")
                 resent = 0
                 for cast in casts:
@@ -6576,7 +6652,7 @@ def _verify_playback_async(casts: list, audio_type: str, prayer_name: Optional[s
                         return   # user stopped it during the retry — respect that
                     playing = _playing_now()
                     if playing:
-                        log.info(f"✓ Adhan {prayer_name or ''} rescued by retry: {playing}")
+                        log.info(f"✓ {'Adhan' if audio_type == 'adhan' else 'Moon announcement'} {prayer_name or ''} rescued by retry: {playing}")
                         _log_play(audio_type, prayer_name, "RETRY_PASS",
                                   speakers_count=len(playing))
                         return
@@ -6666,31 +6742,148 @@ def play_dua_after_adhan_all(target: Optional[str] = None, prayer_name: Optional
                      prayer_name=prayer_name)
 
 
-# ---------------- v1.16.22: the spoken moon announcement ----------------
-# When a Saudi announcement arrives on its own evening, the matching recording
-# plays once, straight after the next adhan (and its dua). The clips say
-# "tomorrow" / "the day after tomorrow", so they only play on the evening of the
-# announcement itself, and never for the "no announcement found" default.
-MOON_CLIPS = {
-    (9, True): "audio/moon_ramadan_seen.mp3",      (9, False): "audio/moon_ramadan_not_seen.mp3",
-    (10, True): "audio/moon_shawwal_seen.mp3",     (10, False): "audio/moon_shawwal_not_seen.mp3",
-    (12, True): "audio/moon_dhulhijjah_seen.mp3",  (12, False): "audio/moon_dhulhijjah_not_seen.mp3",
-}
+# ---------------- v1.16.24: the spoken moon announcement, with the date ----------------
+# Built on the unit from 69 recorded pieces (audio/moon_v2/pieces), e.g.
+#   "As-salamu alaykum… Saudi Arabia has announced that Ramadan begins on Monday,
+#    the eighth of February. May Allah allow us to reach Ramadan…"
+# UK units on the Saudi setting also hear what local moon sighting found (agrees /
+# differs + how to switch). UK units on local moon sighting hear "It has been
+# announced that…" with local's date. A calculated date or a "no announcement
+# found" default is never spoken (the dashboard shows it as Expected).
+#
+# When (owner decisions, 11 Dec 2026):
+#   - as soon as it arrives, at any hour (waiting for an adhan that is playing or
+#     due within 5 minutes);
+#   - then every hour, and just before the Maghrib and Isha adhans that come after it;
+#   - until 22:00, or until just before the Isha adhan when Isha is after 22:00;
+#   - an hourly play within 20 minutes of another play or an adhan is skipped;
+#   - a change (local result arriving, a correction) starts it all again with the
+#     full new message. Never at the suhoor alarm.
+MOON_PIECES_DIR = "audio/moon_v2/pieces"
+MOON_BUILT = "audio/moon_v2/built/announcement.mp3"
+MOON_SAMPLE = "audio/moon_v2/built/sample.mp3"
+_MOON_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+MOON_PIECES = (["intro", "ramadan_close", "eid_fitr_close", "dhulhijjah_close", "arafah_is_on", "eid_adha_is_on",
+                "switch_to_local"]
+               + [f"{w}_{m}" for w in ("saudi", "announced", "local_agrees", "local_differs")
+                  for m in ("ramadan_begins_on", "eid_fitr_is_on", "dhulhijjah_begins_on")]
+               + [f"day_{d}" for d in _MOON_WEEKDAYS] + [f"ord_{i:02d}" for i in range(1, 32)]
+               + [f"mon_{i:02d}" for i in range(1, 13)])
+_MOON_PHRASE = {9: "ramadan_begins_on", 10: "eid_fitr_is_on", 12: "dhulhijjah_begins_on"}
+_MOON_CLOSE = {9: "ramadan_close", 10: "eid_fitr_close", 12: "dhulhijjah_close"}
 _MOON_PENDING_FILE = os.path.join(os.path.dirname(_LAST_TIMES_FILE), "moon_pending.json")
 _moon_pending_lock = threading.Lock()
+_MOON_LAST_ADHAN_FILE = os.path.join(os.path.dirname(_MOON_PENDING_FILE), "moon_last_adhan.txt")
+_moon_last_adhan_at = None
+try:                                       # an adhan may still be playing after a restart
+    with open(_MOON_LAST_ADHAN_FILE) as _f:
+        _moon_last_adhan_at = datetime.fromisoformat(_f.read().strip())   # stored with its UTC offset
+except Exception:
+    _moon_last_adhan_at = None
+_MOON_CUTOFF = (22, 0)
+_MOON_SPACING = timedelta(minutes=20)
+_MOON_BEFORE_PAD = timedelta(seconds=60)   # finish this long before an adhan: speakers start one by one
+_MOON_DAY_FROM = 8      # news that lands overnight plays once at once; hourly repeats wait until 08:00
+_moon_dl_failed_at = -1e9
 
 
-def _moon_clip_ready(rel: str) -> bool:
+def _moon_piece(name: str) -> str:
+    return f"{MOON_PIECES_DIR}/moon_{name}.mp3"
+
+
+def _moon_pieces_ready() -> bool:
+    return all(_moon_clip_ready(_moon_piece(n), 1000) for n in MOON_PIECES)
+
+
+def _moon_clip_ready(rel: str, min_size: int = 10000) -> bool:
     try:
-        return os.path.getsize(os.path.join(ROOT, rel)) > 10000
+        return os.path.getsize(os.path.join(ROOT, rel)) > min_size
     except OSError:
+        return False
+
+
+def _moon_real(e: Optional[dict]) -> bool:
+    return bool(e) and not str(e.get("basis", "")).startswith("default")
+
+
+def _moon_date_parts(d: date) -> list:
+    return [f"day_{_MOON_WEEKDAYS[d.weekday()]}", 0.06, f"ord_{d.day:02d}", 0.06, f"mon_{d.month:02d}"]
+
+
+def _moon_sentence(kind: str, month: int, start: date) -> list:
+    """kind: saudi | announced | local_agrees | local_differs."""
+    parts = [f"{kind}_{_MOON_PHRASE[month]}", 0.08] + _moon_date_parts(start)
+    if month == 12 and kind in ("saudi", "announced"):
+        parts += [0.5, "arafah_is_on", 0.08] + _moon_date_parts(start + timedelta(days=8)) + \
+                 [0.35, "eid_adha_is_on", 0.08] + _moon_date_parts(start + timedelta(days=9))
+    return parts
+
+
+def _moon_news(e: Optional[dict], today: date) -> bool:
+    """A real result whose start is from today to 3 days ahead (news that lands
+    just after midnight on the first day still plays once)."""
+    return _moon_real(e) and 0 <= (e["start"] - today).days <= 3
+
+
+def _moon_message(key: str, today: date) -> Optional[list]:
+    """The pieces this unit should say tonight for one month, or None (silence)."""
+    s, l = _moon_months.get(key), _moon_local.get(key)
+    month = (s or l or {}).get("month")
+    if month not in _MOON_PHRASE:
+        return None
+    body = []
+    if _moon_mode() == "local":
+        if _moon_news(l, today):
+            body = _moon_sentence("announced", month, l["start"])
+    elif _moon_real(s):
+        if _moon_news(s, today):
+            body = _moon_sentence("saudi", month, s["start"])
+        if _unit_is_uk() and _moon_news(l, today):
+            if body:
+                body.append(0.7)
+            if l["start"] == s["start"]:
+                body += _moon_sentence("local_agrees", month, l["start"])
+            else:
+                body += _moon_sentence("local_differs", month, l["start"]) + [0.6, "switch_to_local"]
+    if not body:
+        return None
+    return ["intro", 0.6] + body + [0.7, _MOON_CLOSE[month]]
+
+
+def _moon_build(parts: list, out_rel: str) -> bool:
+    """Join the pieces (and silences) into one MP3 with ffmpeg."""
+    if not _moon_pieces_ready():
+        _ensure_moon_clips()
+        return False
+    out = os.path.join(ROOT, out_rel)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    args, labels = ["ffmpeg", "-y", "-loglevel", "error"], []
+    for p in parts:
+        if isinstance(p, (int, float)):
+            args += ["-f", "lavfi", "-t", f"{p:.2f}", "-i", "anullsrc=r=44100:cl=mono"]
+        else:
+            args += ["-i", os.path.join(ROOT, _moon_piece(p))]
+        labels.append(f"[{len(labels)}:a]")
+    tmp = out + ".tmp.mp3"
+    args += ["-filter_complex", "".join(labels) + f"concat=n={len(labels)}:v=0:a=1[a]", "-map", "[a]",
+             "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", tmp]
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) < 5000:
+            log.error(f"🌙 Could not build the moon announcement: {r.stderr.strip()[:200]}")
+            return False
+        os.replace(tmp, out)
+        return True
+    except Exception as ex:
+        log.error(f"🌙 Could not build the moon announcement: {ex}")
         return False
 
 
 def _moon_pending_read() -> Optional[dict]:
     try:
         with open(_MOON_PENDING_FILE) as f:
-            return json.load(f)
+            p = json.load(f)
+        return p if isinstance(p, dict) and p.get("sig") and p.get("parts") else None   # not an old v1.16.22/23 file
     except Exception:
         return None
 
@@ -6702,122 +6895,389 @@ def _moon_pending_write(p: dict):
     os.replace(tmp, _MOON_PENDING_FILE)
 
 
-_moon_last_adhan_at = None
-_MOON_SLOTS = ("receipt", "Maghrib", "Isha")
-_MOON_ADHAN_GAP = timedelta(minutes=6)    # an adhan + its dua (+ takbeeraat) — don't talk over it
+def _job_when(j) -> Optional[datetime]:
+    """A job's run time without touching Job.next_run_time first: that property
+    raises on jobs added before the scheduler starts (incident report, Lessons 27/28)."""
+    return getattr(getattr(j, "trigger", None), "run_date", None) or getattr(j, "next_run_time", None)
 
 
-def _moon_queue_announcement(key: str, e: dict, today: date):
-    """v1.16.23: a real announcement for this evening plays as soon as it arrives,
-    then again shortly before the Maghrib and the Isha adhan of the same day.
-    A correction (same month, different result) starts the three plays again."""
+def _moon_len(rel: Optional[str], default: float) -> float:
     try:
-        if str(e.get("basis", "")).startswith("default"):
+        return float(_audio_duration_seconds(rel) or default) if rel else default
+    except Exception:
+        return default
+
+
+# Scheduled sounds the announcement must not talk over (job id -> AUDIO key).
+_MOON_OTHER_AUDIO = {"suhoor_alarm": "suhoor_alarm", "wakeup": "wakeup", "friday_prayer": "friday_prayer",
+                     "sunrise_warning": "fajr_warning", "dhuhr_warning": "dhuhr_warning",
+                     "asr_warning": "asr_warning", "maghrib_warning": "maghrib_warning",
+                     "morning_dhikr": None, "evening": None}
+
+
+def _moon_windows(now: datetime) -> list:
+    """(start, end, is_adhan) for every sound playing or scheduled around now.
+    An adhan's window runs to the end of its dua and, on Eid days, takbeeraat."""
+    dua = _moon_len(DUA_AFTER_ADHAN_FILE, 25.0) if RULES.get("dua_after_adhan", True) else 0.0
+    takb = _moon_len(AUDIO.get("takbeeraat"), 210.0)
+    out = []
+
+    def adhan_len(prayer, at):
+        n = max(180.0, _moon_len(AUDIO.get("fajr_adhan" if prayer == "Fajr" else "adhan"), 240.0)) + dua + 5
+        try:
+            if RULES.get("enable_eid_takbeeraat", True) and should_play_takbeerat_after_adhan(prayer, at):
+                n += takb + 5
+        except Exception:
+            pass
+        return timedelta(seconds=n)
+    for j in sched.get_jobs():
+        at = _job_when(j)
+        if not at:
+            continue
+        if j.id.startswith("adhan_"):
+            out.append((at, at + adhan_len(j.id[6:], at), True))
+        elif j.id.startswith(("dua_after_", "takbeeraat_after_", "twilight_after_")):
+            n = {"dua": dua or 25.0, "takbeeraat": takb}.get(j.id.split("_")[0], _moon_len(AUDIO.get("twilight"), 25.0))
+            out.append((at, at + timedelta(seconds=n + 5), True))
+        elif j.id in _MOON_OTHER_AUDIO or j.id.startswith("scheduled_audio_"):
+            key = _MOON_OTHER_AUDIO.get(j.id)
+            n = _moon_len(AUDIO.get(key), 300.0) if key else 1800.0     # dhikr / custom audio: up to 30 min
+            out.append((at, at + timedelta(seconds=n + 5), j.id in ("suhoor_alarm", "wakeup")))
+    if _moon_last_adhan_at:                            # an adhan already playing (its job has gone)
+        out.append((_moon_last_adhan_at, _moon_last_adhan_at + adhan_len("", _moon_last_adhan_at), True))
+    return out
+
+
+def _moon_adhan_times(after: datetime) -> dict:
+    """Today's Maghrib and Isha adhan times still to come (only adhans actually scheduled)."""
+    out = {}
+    for prayer in ("Maghrib", "Isha"):
+        job = sched.get_job(f"adhan_{prayer}")
+        at = _job_when(job) if job else None
+        if at and at > after and at.date() == after.date():
+            out[prayer] = at
+    return out
+
+
+def _moon_plan(t0: datetime, start: date, clip_len: float) -> list:
+    """Plays after the on-arrival one: just before Maghrib and Isha, hourly, up to the cut-off."""
+    if start <= t0.date():
+        return []                                       # arrived on the day itself: once only
+    L, pad = timedelta(seconds=clip_len), _MOON_BEFORE_PAD
+    wins = _moon_windows(t0)
+    adhans = _moon_adhan_times(t0 + timedelta(minutes=2))
+    plays = []
+    for prayer, at in adhans.items():
+        end = at - pad                                  # finish 20 s before the adhan …
+        for _ in range(12):                             # … and before anything else just ahead of it
+            clash = [w for w in wins if w[0] < at and w[0] < end + pad and w[1] > end - L - pad]
+            if not clash:
+                break
+            end = min(w[0] for w in clash) - pad
+        else:
+            continue
+        s0 = end - L
+        # not within 10 minutes of the on-arrival play (it has only just been said)
+        if s0 > t0 + timedelta(minutes=10) and at - s0 <= timedelta(minutes=45):
+            plays.append((s0, f"before the {prayer} adhan"))
+    cutoff = t0.replace(hour=_MOON_CUTOFF[0], minute=_MOON_CUTOFF[1], second=0, microsecond=0)
+    isha = [at for at, why in plays if why.endswith("Isha adhan")]
+    if isha and isha[0] > cutoff:
+        cutoff = isha[0]                                # Isha after 22:00: that is the last play
+    plays = [(at, why) for at, why in plays if at <= cutoff]
+    busy = [t0] + [at for at, _ in plays] + [w[0] for w in wins if w[2]]
+    t = t0 + timedelta(hours=1)
+    while t < cutoff:
+        if t.hour >= _MOON_DAY_FROM and all(abs(t - b) >= _MOON_SPACING for b in busy) and \
+                not any(w[0] < t + L + pad and w[1] > t - pad for w in wins):
+            plays.append((t, "hourly"))
+            busy.append(t)
+        t += timedelta(hours=1)
+    return sorted(plays)
+
+
+def _moon_receipt_wait(now: datetime, clip_len: float, margin: Optional[timedelta] = None) -> Optional[datetime]:
+    """When a play must wait: an adhan (with its dua/takbeeraat) or the suhoor alarm
+    is playing → after it; one is due within 5 minutes and there isn't time to finish
+    `margin` before it → after it. Otherwise None: play now, before the adhan."""
+    margin = _MOON_BEFORE_PAD if margin is None else margin
+    wins = [w for w in _moon_windows(now) if w[2]]
+    playing = [e for s0, e, _ in wins if s0 <= now < e]
+    if playing:
+        return max(playing) + timedelta(seconds=20)
+    for s0, e, _ in sorted(wins):
+        if now <= s0 < now + timedelta(minutes=5) and now + timedelta(seconds=clip_len) + margin > s0:
+            return e + timedelta(seconds=20)
+    return None
+
+
+def _moon_announce_check(key: str, today: date):
+    """Called when Saudi's or local's result for a month changes: if what this unit
+    says has changed, play the new message now and plan the evening's repeats."""
+    try:
+        if not RULES.get("moon_announcement", True):
             return
-        if e.get("watch_evening") != today.isoformat() or e["start"] <= today:
+        parts = _moon_message(key, today)
+        if not parts:
+            with _moon_pending_lock:
+                old = _moon_pending_read()
+                if old and old.get("key") == key:          # e.g. switched to local before a local result
+                    _moon_clear()
+                    log.info(f"🌙 Moon announcement for {key} withdrawn — nothing to say in this unit's setting")
             return
-        clip = MOON_CLIPS.get((e["month"], bool(e.get("seen"))))
-        if not clip:
-            return
+        sig = json.dumps(parts)
         with _moon_pending_lock:
             old = _moon_pending_read()
-            if old and old.get("key") == key and old.get("clip") == clip:
+            if old and old.get("key") == key and old.get("sig") == sig:
                 return                                    # same news again
-            _moon_pending_write({"key": key, "clip": clip, "watch_evening": e["watch_evening"],
-                                 "played": {}})
-        log.info(f"🌙 Announcement queued: {clip} — now, then before Maghrib and Isha")
-        _ensure_moon_clips()
+            e = (_moon_local if _moon_mode() == "local" else _moon_months).get(key) or _moon_months.get(key)
+            _moon_pending_write({"key": key, "sig": sig, "parts": parts, "evening": today.isoformat(),
+                                 "start": e["start"].isoformat(), "arrived": now_local().isoformat(timespec="seconds"),
+                                 "plays": [], "built": False})
+        log.info(f"🌙 Moon announcement queued for {key}: plays now, then {'hourly until the cut-off' if e['start'] > today else 'once only'}")
         sched.add_job(play_moon_slot, DateTrigger(run_date=now_local() + timedelta(seconds=5)),
                       kwargs={"slot": "receipt"}, id="moon_receipt", replace_existing=True,
-                      misfire_grace_time=600)
-        _moon_schedule_pre_adhan()
+                      misfire_grace_time=3600)
     except Exception as ex:
         log.error(f"Could not queue the moon announcement: {ex}")
 
 
+def _moon_adhans_today() -> bool:
+    today = now_local().date()
+    return any(j.id.startswith("adhan_") and (_job_when(j) or datetime.min).date() == today
+               for j in sched.get_jobs())
+
+
+def _moon_clear():
+    try:
+        os.remove(_MOON_PENDING_FILE)
+    except OSError:
+        pass
+    for j in sched.get_jobs():
+        if j.id == "moon_receipt" or j.id.startswith("moon_play_"):
+            sched.remove_job(j.id)
+
+
 def _moon_pending_today() -> Optional[dict]:
     p = _moon_pending_read()
-    if not p or p.get("watch_evening") != now_local().date().isoformat():
+    if not p or p.get("evening") != now_local().date().isoformat():
         return None
-    if not isinstance(p.get("played"), dict):
-        p["played"] = {}
+    p.setdefault("plays", [])
     return p
 
 
-def _moon_schedule_pre_adhan():
-    """Put the announcement shortly before today's Maghrib and Isha adhans — only
-    the ones actually scheduled (a combined/skipped Isha gets none). Called when
-    an announcement arrives and from schedule_today(), so restarts keep it."""
+def _moon_schedule_plan():
+    """(Re)create today's remaining plays — after the on-arrival play, and from
+    schedule_today() so a restart keeps them."""
     try:
         if not RULES.get("moon_announcement", True):
             return
+        raw = _moon_pending_read()
+        if raw and not raw.get("receipt_at") and not sched.get_job("moon_receipt") and \
+                now_local() - datetime.fromisoformat(raw["arrived"]) < timedelta(hours=3):
+            sched.add_job(play_moon_slot, DateTrigger(run_date=now_local() + timedelta(seconds=20)),
+                          kwargs={"slot": "receipt"}, id="moon_receipt", replace_existing=True,
+                          misfire_grace_time=3600)
+            return
+        today = now_local().date()
+        if raw and raw.get("receipt_at") and raw.get("evening", "") < today.isoformat() \
+                and today < date.fromisoformat(raw["start"]):
+            # Every day up to the day before the start gets its plays (e.g. "not seen"
+            # on Saturday → Ramadan on Monday: Sunday, the night of the first taraweeh, too).
+            with _moon_pending_lock:
+                raw["evening"], raw["replan"], raw["plays"] = today.isoformat(), True, []
+                _moon_pending_write(raw)
         p = _moon_pending_today()
         if not p:
             return
-        if not p["played"].get("receipt") and not sched.get_job("moon_receipt"):
+        if p.get("replan") and _moon_adhans_today():
+            # A new day before the start: the full set of plays from 08:00.
+            with _moon_pending_lock:
+                n0 = now_local()
+                t0 = max(n0, n0.replace(hour=_MOON_DAY_FROM - 1, minute=0, second=0, microsecond=0))
+                clip = _audio_duration_seconds(MOON_BUILT) or 45.0
+                p["plays"] = [{"at": at.isoformat(timespec="seconds"), "why": why}
+                              for at, why in _moon_plan(t0, date.fromisoformat(p["start"]), clip)]
+                p["replan"] = False
+                _moon_pending_write(p)
+        if not p.get("receipt_at") and not sched.get_job("moon_receipt"):
             sched.add_job(play_moon_slot, DateTrigger(run_date=now_local() + timedelta(seconds=20)),
                           kwargs={"slot": "receipt"}, id="moon_receipt", replace_existing=True,
-                          misfire_grace_time=600)
-        clip_len = _audio_duration_seconds(p["clip"]) or 30.0
-        for prayer in ("Maghrib", "Isha"):
-            if p["played"].get(prayer):
+                          misfire_grace_time=3600)
+            return
+        for j in sched.get_jobs():
+            if j.id.startswith("moon_play_"):
+                sched.remove_job(j.id)
+        now = now_local()
+        for i, pl in enumerate(p["plays"]):
+            at = datetime.fromisoformat(pl["at"])
+            if pl.get("played") or at <= now:
                 continue
-            job = sched.get_job(f"adhan_{prayer}")
-            if not job or not job.next_run_time:
-                continue
-            run = job.next_run_time - timedelta(seconds=clip_len + 45)
-            if run <= now_local() + timedelta(seconds=30):
-                continue
-            sched.add_job(play_moon_slot, DateTrigger(run_date=run), kwargs={"slot": prayer},
-                          id=f"moon_pre_{prayer}", replace_existing=True, misfire_grace_time=120)
-            log.info(f"🌙 Moon announcement scheduled @ {run.strftime('%H:%M:%S')} before the {prayer} adhan")
+            sched.add_job(play_moon_slot, DateTrigger(run_date=at), kwargs={"slot": str(i)},
+                          id=f"moon_play_{i}", replace_existing=True, misfire_grace_time=300)
+        left = [pl for pl in p["plays"] if not pl.get("played") and datetime.fromisoformat(pl["at"]) > now]
+        if left:
+            log.info("🌙 Moon announcement repeats today: " +
+                     ", ".join(f"{datetime.fromisoformat(x['at']):%H:%M} ({x['why']})" for x in left))
     except Exception as ex:
-        log.error(f"Could not schedule the moon announcement before the adhan: {ex}")
+        log.error(f"Could not schedule the moon announcement repeats: {ex}")
+
+
+def _moon_retry(slot: str, at: datetime):
+    sched.add_job(play_moon_slot, DateTrigger(run_date=at), kwargs={"slot": slot},
+                  id="moon_receipt" if slot == "receipt" else f"moon_play_{slot}", replace_existing=True,
+                  misfire_grace_time=3600)
+
+
+def _moon_quiet_silenced() -> Optional[datetime]:
+    """If quiet hours with 'silence everything' are on now, when they end."""
+    try:
+        vp = volume_policy._merge(CFG.get("volume_policy"))
+        qh = vp["quiet_hours"]
+        now = now_local()
+        if not (vp.get("enabled", True) and qh.get("silence_all")
+                and volume_policy.in_quiet_hours(now.replace(tzinfo=None), qh)):
+            return None
+        hh, mm = (int(x) for x in str(qh.get("end", "07:00")).split(":")[:2])
+        end = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        return end if end > now else end + timedelta(days=1)
+    except Exception:
+        return None
 
 
 def play_moon_slot(slot: str):
-    """One of the three plays. On receipt it waits for an adhan that has just
-    started or is about to; before an adhan it is skipped if the on-receipt
-    play was under 10 minutes ago (no need to say it twice back to back)."""
+    """'receipt' (as it arrives, at any hour) or the index of a planned repeat."""
+    try:
+        _play_moon_slot(slot)
+    except Exception as ex:
+        log.error(f"🌙 Moon announcement ({slot}) failed: {ex}")
+        if slot == "receipt":                    # e.g. disk full: try again rather than lose it
+            try:
+                p = _moon_pending_read() or {}
+                tries = int(p.get("error_tries", 0)) + 1
+                if p and tries <= 5:
+                    p["error_tries"] = tries
+                    try:
+                        _moon_pending_write(p)
+                    except Exception:
+                        pass
+                    _moon_retry("receipt", now_local() + timedelta(minutes=2))
+            except Exception:
+                pass
+
+
+def _play_moon_slot(slot: str):
     if shutdown_event.is_set() or _scheduler_held() or not RULES.get("moon_announcement", True):
         return
     now = now_local()
-    if slot == "receipt":
-        wait_until = None
-        if _moon_last_adhan_at and now - _moon_last_adhan_at < _MOON_ADHAN_GAP:
-            wait_until = _moon_last_adhan_at + _MOON_ADHAN_GAP
-        for j in sched.get_jobs():
-            if j.id.startswith("adhan_") and j.next_run_time and \
-                    timedelta(0) <= j.next_run_time - now < timedelta(minutes=5):
-                wait_until = j.next_run_time + _MOON_ADHAN_GAP
-        if wait_until:
-            sched.add_job(play_moon_slot, DateTrigger(run_date=wait_until), kwargs={"slot": "receipt"},
-                          id="moon_receipt", replace_existing=True, misfire_grace_time=600)
-            log.info(f"🌙 Moon announcement waits for the adhan — plays @ {wait_until.strftime('%H:%M:%S')}")
-            return
     with _moon_pending_lock:
-        p = _moon_pending_today()
-        if not p or p["played"].get(slot):
+        p = _moon_pending_read()
+        if not p:
             return
-        clip = p["clip"]
-        if not _moon_clip_ready(clip):
-            log.warning(f"🌙 Moon announcement due but {clip} isn't on this unit yet — skipped")
-            _ensure_moon_clips()
+        if slot != "receipt" and p.get("evening") != now.date().isoformat():
             return
-        rec = p["played"].get("receipt")
-        p["played"][slot] = now.isoformat(timespec="seconds")
-        _moon_pending_write(p)
-    if slot != "receipt" and rec:
-        try:
-            if now - datetime.fromisoformat(rec) < timedelta(minutes=10):
-                log.info(f"🌙 Moon announcement before {slot} skipped — it played {rec[11:16]}")
+        if slot == "receipt" and p.get("receipt_at"):
+            return
+        if slot != "receipt":
+            i = int(slot)
+            if i >= len(p["plays"]) or p["plays"][i].get("played"):
                 return
-        except ValueError:
-            pass
-    label = "as it arrived" if slot == "receipt" else f"before the {slot} adhan"
-    log.info(f"🌙 Playing the moon announcement {label}: {clip}")
-    _play_to_targets(clip, audio_type="moon_announcement",
-                     prayer_name=None if slot == "receipt" else slot)
+        if not p.get("built") or not _moon_clip_ready(MOON_BUILT, 5000):
+            if not _moon_build(p["parts"], MOON_BUILT):
+                # Pieces not downloaded yet, ffmpeg trouble or a full disk: try again
+                # every 2 minutes, logging once, and alert once after 30 minutes.
+                waited = (now - datetime.fromisoformat(p.get("arrived") or now.isoformat())).total_seconds() / 60
+                if not p.get("build_warned"):
+                    log.warning("🌙 Moon announcement due but it can't be built yet — retrying every 2 minutes")
+                    p["build_warned"] = True
+                elif waited > 30 and not p.get("build_alerted"):
+                    log.critical("🌙 Moon announcement still can't be built after 30 minutes")
+                    _telegram_send(f"⚠️ CastAdhan ({_site_label()}): the moon announcement could not be "
+                                   f"built, so it has not played. The date and schedule did update.")
+                    p["build_alerted"] = True
+                if slot == "receipt" and waited < 180:
+                    _moon_retry("receipt", now + timedelta(minutes=2))
+                _moon_pending_write(p)
+                return
+            p["built"] = True
+            _audio_len_cache.pop(MOON_BUILT, None)      # same file name, new length
+        now = now_local()                               # the build took time: decide on the clock as it is now
+        clip_len = _audio_duration_seconds(MOON_BUILT) or 45.0
+        if slot == "receipt":
+            wait = _moon_receipt_wait(now, clip_len) or _moon_quiet_silenced()
+            if wait:
+                _moon_pending_write(p)
+                _moon_retry("receipt", wait)
+                log.info(f"🌙 Moon announcement waits — plays @ {wait.strftime('%H:%M:%S')}")
+                return
+            start = date.fromisoformat(p["start"])
+            p["receipt_at"] = now.isoformat(timespec="seconds")
+            p["evening"] = now.date().isoformat()        # the day it actually played (news can cross midnight)
+            plan = _moon_plan(now, start, clip_len)
+            if now.hour == 0 and not _moon_adhans_today():
+                p["replan"] = True                      # just after midnight: plan again once today's adhans exist
+            p["plays"] = [{"at": at.isoformat(timespec="seconds"), "why": why} for at, why in plan]
+            label = "as it arrived"
+        else:
+            # 10 s of slack: a planned play that fires a moment late still goes ahead
+            if _moon_receipt_wait(now, clip_len, margin=_MOON_BEFORE_PAD - timedelta(seconds=10)) \
+                    or _moon_quiet_silenced():
+                p["plays"][i]["played"] = "skipped: adhan or quiet hours"
+                _moon_pending_write(p)
+                log.info(f"🌙 Moon announcement ({p['plays'][i]['why']}) skipped — an adhan is playing or due")
+                return
+            p["plays"][i]["played"] = now.isoformat(timespec="seconds")
+            label = p["plays"][i]["why"]
+        _moon_pending_write(p)
+    log.info(f"🌙 Playing the moon announcement ({label})")
+    n = _play_to_targets(MOON_BUILT, audio_type="moon_announcement",
+                         prayer_name=label[len("before the "):-len(" adhan")] if label.startswith("before the ") else None)
+    if slot == "receipt":
+        if not n:                                       # nothing played (speakers not found, too-soon guard)
+            with _moon_pending_lock:
+                p = _moon_pending_read() or {}
+                tries = int(p.get("receipt_tries", 0)) + 1
+                if p and tries <= 3:
+                    p["receipt_tries"], p["receipt_at"] = tries, None
+                    _moon_pending_write(p)
+                    _moon_retry("receipt", now_local() + timedelta(seconds=30))
+                    return
+        _moon_schedule_plan()
+    elif not n:
+        with _moon_pending_lock:
+            p = _moon_pending_read() or {}
+            if p and i < len(p.get("plays", [])):
+                p["plays"][i]["played"] = "no speaker played it"
+                _moon_pending_write(p)
+
+
+def _moon_text(parts: list) -> str:
+    """The announcement as text, for the dashboard banner."""
+    words = {"intro": "", "ramadan_close": "", "eid_fitr_close": "", "dhulhijjah_close": "",
+             "switch_to_local": "You can change this in the control panel.",
+             "arafah_is_on": "The Day of Arafah is on", "eid_adha_is_on": "and Eid al-Adha is on"}
+    lead = {"saudi": "Saudi Arabia has announced that", "announced": "It has been announced that",
+            "local_agrees": "Local moon sighting in the UK agrees:", "local_differs": "Local moon sighting in the UK has found that"}
+    tail = {"ramadan_begins_on": "Ramadan begins on", "eid_fitr_is_on": "Eid al-Fitr is on",
+            "dhulhijjah_begins_on": "the month of Dhul Hijjah begins on"}
+    out, i = [], 0
+    while i < len(parts):
+        p = parts[i]
+        if isinstance(p, str) and p.startswith("day_"):
+            d = [x for x in parts[i:i + 5] if isinstance(x, str)]
+            out.append(f"{d[0][4:].title()} {int(d[1][4:])} {date(2000, int(d[2][4:]), 1):%B}.")
+            i += 5
+            continue
+        if isinstance(p, str):
+            if p in words:
+                out.append(words[p])
+            else:
+                for k, v in lead.items():
+                    if p.startswith(k + "_") and p[len(k) + 1:] in tail:
+                        t = tail[p[len(k) + 1:]]
+                        out.append(f"{v} {t[0].upper() + t[1:] if k == 'local_agrees' else t}")
+        i += 1
+    return " ".join(x for x in out if x).replace(". and", ", and")
 
 
 def _moon_resync_suhoor():
@@ -6842,11 +7302,14 @@ def _moon_resync_suhoor():
 
 
 def _ensure_moon_clips():
-    """Fetch any missing announcement clip from the repo, one at a time, in the background."""
+    """Fetch any missing announcement piece from the repo, in the background."""
     if not RULES.get("moon_announcement", True):
         return
-    missing = [c for c in MOON_CLIPS.values() if not _moon_clip_ready(c)]
+    missing = [_moon_piece(n) for n in MOON_PIECES if not _moon_clip_ready(_moon_piece(n), 1000)]
     if not missing:
+        return
+    global _moon_dl_failed_at
+    if time.monotonic() - _moon_dl_failed_at < 600:     # failed under 10 minutes ago (offline?)
         return
     with _adhan_lock:
         if _adhan_downloads.get("moon_clips") == "downloading":
@@ -6854,9 +7317,32 @@ def _ensure_moon_clips():
         _adhan_downloads["moon_clips"] = "downloading"
 
     def _run():
+        global _moon_dl_failed_at
+        got, first_err = 0, None
         try:
-            for c in missing:
-                _download_adhan_option({"id": "moon:" + c, "title": os.path.basename(c), "file": c})
+            os.makedirs(os.path.join(ROOT, MOON_PIECES_DIR), exist_ok=True)
+            for rel in missing:
+                dst = os.path.join(ROOT, rel)
+                try:
+                    req = urllib.request.Request(_ADHAN_RAW_BASE + quote(rel), headers={"User-Agent": "castadhan"})
+                    with urllib.request.urlopen(req, timeout=60) as resp, open(dst + ".tmp", "wb") as f:
+                        shutil.copyfileobj(resp, f, 8192)
+                    if os.path.getsize(dst + ".tmp") < 1000:
+                        raise IOError("came back too small")
+                    os.replace(dst + ".tmp", dst)
+                    got += 1
+                except Exception as ex:
+                    first_err = first_err or f"{os.path.basename(rel)}: {ex}"
+                    try:
+                        os.remove(dst + ".tmp")
+                    except OSError:
+                        pass
+            if first_err:
+                _moon_dl_failed_at = time.monotonic()
+                log.warning(f"🌙 Moon announcement pieces: {got}/{len(missing)} downloaded, will retry "
+                            f"(first error — {first_err})")
+            else:
+                log.info(f"🌙 Moon announcement pieces downloaded: {got}")
         finally:
             with _adhan_lock:
                 _adhan_downloads.pop("moon_clips", None)
@@ -6887,8 +7373,12 @@ def play_adhan_all(target: Optional[str] = None, prayer_name: Optional[str] = No
     if shutdown_event.is_set():
         return
     global _moon_last_adhan_at
-    if (prayer_name or "").upper() != "TEST":
-        _moon_last_adhan_at = now_local()
+    _moon_last_adhan_at = now_local()                 # v1.16.24: test adhans too — never talk over one
+    try:
+        with open(_MOON_LAST_ADHAN_FILE, "w") as f:
+            f.write(_moon_last_adhan_at.isoformat())
+    except OSError:
+        pass
     if _scheduler_held():
         log.warning(f"⏸️  Adhan for {prayer_name} skipped: scheduler is on hold (Emergency Stop active until {_scheduler_hold.get('until')})")
         _log_play("adhan", prayer_name, "SKIPPED_HOLD", speakers_count=0)
@@ -8230,6 +8720,41 @@ def api_adhan_dua():
     return jsonify({"ok": True, "enabled": enabled, "ready": _dua_after_adhan_ready()})
 
 
+@app.route("/api/moon/follow", methods=["POST"])
+def api_moon_follow():
+    """v1.16.24: 'saudi' (default) or 'local' (local moon sighting — UK units only)."""
+    data = request.get_json(silent=True) or {}
+    follow = data.get("follow")
+    if follow not in ("saudi", "local"):
+        return jsonify({"ok": False, "error": "send {follow: 'saudi' | 'local'}"}), 400
+    if follow == "local" and not _unit_is_uk():
+        return jsonify({"ok": False, "error": "Local moon sighting is only for units in the UK"}), 400
+    with _state_lock:
+        RULES["moon_follow"] = follow
+    _save_config_yaml(CFG)
+    _hijri_cache.clear()
+    _moon_resync_suhoor()
+    log.info(f"🌙 This unit now follows {'local moon sighting' if follow == 'local' else 'Saudi Arabia'}")
+    today = now_local().date()
+    for key in sorted(set(_moon_months) | set(_moon_local)):
+        _moon_announce_check(key, today)          # tonight's news in the newly chosen wording
+    return jsonify({"ok": True, "follow": _moon_mode()})
+
+
+@app.route("/api/moon/sample", methods=["GET"])
+def api_moon_sample():
+    """Build and return a sample announcement in this unit's own wording."""
+    if not _moon_pieces_ready():
+        _ensure_moon_clips()
+        return jsonify({"ok": False, "error": "The announcement recordings are still downloading"}), 503
+    start = date(2027, 2, 8)
+    kind = "announced" if _moon_mode() == "local" else "saudi"
+    parts = ["intro", 0.6] + _moon_sentence(kind, 9, start) + [0.7, "ramadan_close"]
+    if not _moon_build(parts, MOON_SAMPLE):
+        return jsonify({"ok": False, "error": "Could not build the sample"}), 500
+    return jsonify({"ok": True, "file": MOON_SAMPLE, "text": _moon_text(parts)})
+
+
 @app.route("/api/moon/announcement", methods=["POST"])
 def api_moon_announcement():
     data = request.get_json(silent=True) or {}
@@ -8242,6 +8767,10 @@ def api_moon_announcement():
     log.info(f"🌙 Spoken moon announcement turned {'on' if enabled else 'off'}")
     if enabled:
         _ensure_moon_clips()
+        today = now_local().date()
+        for key in sorted(set(_moon_months) | set(_moon_local)):
+            _moon_announce_check(key, today)
+        _moon_schedule_plan()
     return jsonify({"ok": True, "enabled": enabled})
 
 
@@ -8273,8 +8802,8 @@ def api_adhan_options():
                             "file": DUA_AFTER_ADHAN_FILE, "ready": dua_ready,
                             "status": "ready" if dua_ready else (dua_dl or "not downloaded")},
                     "moon": {"enabled": bool(RULES.get("moon_announcement", True)),
-                             "ready": all(_moon_clip_ready(c) for c in MOON_CLIPS.values()),
-                             "sample": MOON_CLIPS[(9, True)]}})
+                             "ready": _moon_pieces_ready(), "follow": _moon_mode(),
+                             "uk": _unit_is_uk()}})
 
 
 @app.route("/api/adhan/select", methods=["POST"])
