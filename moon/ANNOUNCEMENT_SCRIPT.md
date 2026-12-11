@@ -9,77 +9,105 @@ decision it is following:
 > February. May Allah allow us to reach Ramadan, and accept our fasting and prayers.
 
 Because the date changes every year, the unit builds each announcement from
-short pieces. That's 15 recordings in total: 12 phrases and 3 lists. They are
+short pieces. That's **22 recordings**: 19 phrases and 3 lists. They are
 recorded once and work every year.
 
-Only a confirmed Saudi announcement is spoken. Calculated dates and the
-Umm al-Qura fallback are never spoken; the dashboard shows them as
-"Expected".
+Calculated dates and the Umm al-Qura fallback are never spoken; the dashboard
+shows them as "Expected".
 
 ## How to record
 
 - Use a quiet room and a phone voice-memo app, held about a hand's width away.
-- Use the same reader, room and distance for all 15, so the pieces sound like one voice.
+- Use the same reader, room and distance for all 22, so the pieces sound like one voice.
 - Speak slowly and calmly, as for an announcement in the masjid.
 - Leave about a second of silence at the start and end of each recording.
+- Phrases marked *(carries on into the date)* should sound unfinished, as if
+  the date follows straight after.
 - For the three **lists**, leave a clear one-second pause between items. I'll
   cut them apart and check each piece by transcribing it.
 - Send the files with the names below; any format is fine. I'll level them to
   match the adhan and the dua.
 
-## The nine phrases
+## A. Opening and closings (every unit)
 
 **1. `moon_intro`**
 > As-salamu alaikum. Please listen carefully. We have an important announcement.
 
-**2. `moon_ramadan_begins_on`** *(the voice carries on into the date)*
-> Saudi Arabia has announced that Ramadan begins on…
-
-**3. `moon_ramadan_close`**
+**2. `moon_ramadan_close`**
 > May Allah allow us to reach Ramadan, and accept our fasting and prayers.
 
-**4. `moon_eid_fitr_is_on`** *(carries on into the date)*
-> Saudi Arabia has announced that Eid al-Fitr is on…
-
-**5. `moon_eid_fitr_close`**
+**3. `moon_eid_fitr_close`**
 > Eid Mubarak. Taqabbal Allahu minna wa minkum.
 
-**6. `moon_dhulhijjah_begins_on`** *(carries on into the date)*
-> Saudi Arabia has announced that the month of Dhul Hijjah begins on…
-
-**7. `moon_arafah_is_on`** *(carries on into the date)*
-> The Day of Arafah is on…
-
-**8. `moon_eid_adha_is_on`** *(carries on into the date)*
-> …and Eid al-Adha is on…
-
-**9. `moon_dhulhijjah_close`**
+**4. `moon_dhulhijjah_close`**
 > May Allah accept the Hajj of the pilgrims, and our good deeds in these blessed days.
 
-## Three phrases for households that follow a local moon sighting
+## B. Saudi Arabia (the default setting)
 
-These units don't follow Saudi Arabia, so they say only that it has been announced.
-They use the same opening, closings and date lists as the Saudi phrases.
+**5. `moon_saudi_ramadan_begins_on`** *(carries on into the date)*
+> Saudi Arabia has announced that Ramadan begins on…
 
-**13. `moon_announced_ramadan_begins_on`** *(carries on into the date)*
+**6. `moon_saudi_eid_fitr_is_on`** *(carries on into the date)*
+> Saudi Arabia has announced that Eid al-Fitr is on…
+
+**7. `moon_saudi_dhulhijjah_begins_on`** *(carries on into the date)*
+> Saudi Arabia has announced that the month of Dhul Hijjah begins on…
+
+## C. Dhul Hijjah dates (every unit)
+
+**8. `moon_arafah_is_on`** *(carries on into the date)*
+> The Day of Arafah is on…
+
+**9. `moon_eid_adha_is_on`** *(carries on into the date)*
+> …and Eid al-Adha is on…
+
+## D. Local moon sighting setting (UK units only)
+
+**10. `moon_announced_ramadan_begins_on`** *(carries on into the date)*
 > It has been announced that Ramadan begins on…
 
-**14. `moon_announced_eid_fitr_is_on`** *(carries on into the date)*
+**11. `moon_announced_eid_fitr_is_on`** *(carries on into the date)*
 > It has been announced that Eid al-Fitr is on…
 
-**15. `moon_announced_dhulhijjah_begins_on`** *(carries on into the date)*
+**12. `moon_announced_dhulhijjah_begins_on`** *(carries on into the date)*
 > It has been announced that the month of Dhul Hijjah begins on…
 
-## The three lists
+## E. Comparison, for UK units on the Saudi setting
+
+Played later that evening, when the UK local moon sighting result arrives.
+
+**13. `moon_local_agrees_ramadan_begins_on`** *(carries on into the date)*
+> Local moon sighting in the UK agrees: Ramadan begins on…
+
+**14. `moon_local_agrees_eid_fitr_is_on`** *(carries on into the date)*
+> Local moon sighting in the UK agrees: Eid al-Fitr is on…
+
+**15. `moon_local_agrees_dhulhijjah_begins_on`** *(carries on into the date)*
+> Local moon sighting in the UK agrees: the month of Dhul Hijjah begins on…
+
+**16. `moon_local_differs_ramadan_begins_on`** *(carries on into the date)*
+> Local moon sighting in the UK has found that Ramadan begins on…
+
+**17. `moon_local_differs_eid_fitr_is_on`** *(carries on into the date)*
+> Local moon sighting in the UK has found that Eid al-Fitr is on…
+
+**18. `moon_local_differs_dhulhijjah_begins_on`** *(carries on into the date)*
+> Local moon sighting in the UK has found that the month of Dhul Hijjah begins on…
+
+**19. `moon_switch_to_local`**
+> If you wish to follow local moon sighting instead of Saudi Arabia, you can
+> change this using the control panel on your phone or laptop.
+
+## F. The three lists
 
 Read each item as if it sits in the middle of "…begins on **Monday**, **the
 eighth**, **of February**." Keep the weekdays and the numbers level, as if more
 is coming. Let each month fall, because it ends the date.
 
-**10. `moon_list_weekdays`**: one recording, seven items
+**20. `moon_list_weekdays`**: one recording, seven items
 > Monday … Tuesday … Wednesday … Thursday … Friday … Saturday … Sunday
 
-**11. `moon_list_ordinals`**: one recording, 31 items
+**21. `moon_list_ordinals`**: one recording, 31 items
 > the first … the second … the third … the fourth … the fifth … the sixth …
 > the seventh … the eighth … the ninth … the tenth … the eleventh … the twelfth …
 > the thirteenth … the fourteenth … the fifteenth … the sixteenth …
@@ -88,22 +116,26 @@ is coming. Let each month fall, because it ends the date.
 > the twenty-fifth … the twenty-sixth … the twenty-seventh … the twenty-eighth …
 > the twenty-ninth … the thirtieth … the thirty-first
 
-**12. `moon_list_months`**: one recording, 12 items
+**22. `moon_list_months`**: one recording, 12 items
 > of January … of February … of March … of April … of May … of June … of July …
 > of August … of September … of October … of November … of December
 
 ## How the pieces join (examples)
 
-- **Ramadan:** 1 + 2 + *Monday* + *the eighth* + *of February* + 3
-- **Eid al-Fitr:** 1 + 4 + *Tuesday* + *the ninth* + *of March* + 5
-- **Dhul Hijjah:** 1 + 6 + *date* + 7 + *date* + 8 + *date* + 9
+- **Saudi, Ramadan:** 1 + 5 + *Monday* + *the eighth* + *of February* + 2
+- **Local sighting, Eid al-Fitr:** 1 + 11 + *Tuesday* + *the ninth* + *of March* + 3
+- **Dhul Hijjah (Saudi):** 1 + 7 + *date* + 8 + *date* + 9 + *date* + 4
   (Arafah is the 9th and Eid al-Adha the 10th of Dhul Hijjah.)
+- **Comparison, agrees:** 13 + *Monday* + *the eighth* + *of February*
+- **Comparison, differs:** 16 + *Tuesday* + *the ninth* + *of February* + 19
 
 ## When it plays
 
-- As soon as a confirmed Saudi announcement reaches the unit, then again just
-  before that evening's Maghrib and Isha adhans.
-- During quiet hours the date and schedule update at once, but the unit stays
+- **Main announcement:** as soon as the result reaches the unit, then again
+  just before that evening's Maghrib and Isha adhans.
+- **Comparison (UK units on the Saudi setting):** once, when the UK local
+  result arrives.
+- **Quiet hours:** the date and schedule update at once, but the unit stays
   silent. It plays after Fajr only if it's still useful: a Ramadan start that
   has already begun is not announced.
 
