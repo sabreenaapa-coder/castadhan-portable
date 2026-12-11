@@ -1,48 +1,97 @@
-# Moon announcement — recording script
+# Moon announcement — recording script (v2, Dec 2026)
 
-Six short clips, played once on the household's speakers after the next adhan
-and dua that follow Saudi Arabia's announcement. They don't name a year or a
-date, so the same recordings work every year.
+**What changed from v1.** The unit no longer says "the moon has been sighted"
+in its own voice, and it says the date instead of "tomorrow". It reports whose
+decision it is following:
+
+> As-salamu alaikum. Please listen carefully. We have an important announcement.
+> Saudi Arabia has announced that Ramadan begins on Monday, the eighth of
+> February. May Allah allow us to reach Ramadan, and accept our fasting and prayers.
+
+Because the date changes every year, the unit builds each announcement from
+short pieces. That's 12 recordings in total: 9 phrases and 3 lists. They are
+recorded once and work every year.
+
+Only a confirmed Saudi announcement is spoken. Calculated dates and the
+Umm al-Qura fallback are never spoken; the dashboard shows them as
+"Expected".
 
 ## How to record
 
-- Use a quiet room and a phone voice-memo app; hold the phone about a hand's width away.
-- Make one recording per clip. Leave about a second of silence before and after.
-- Speak slowly and calmly, as you would for an announcement in the masjid.
-- Send me the six files with the names below; any format is fine. I'll level
-  the volume to match the adhan and the dua.
+- Use a quiet room and a phone voice-memo app, held about a hand's width away.
+- Use the same reader, room and distance for all 12, so the pieces sound like one voice.
+- Speak slowly and calmly, as for an announcement in the masjid.
+- Leave about a second of silence at the start and end of each recording.
+- For the three **lists**, leave a clear one-second pause between items. I'll
+  cut them apart and check each piece by transcribing it.
+- Send the files with the names below; any format is fine. I'll level them to
+  match the adhan and the dua.
 
-## The six clips
+## The nine phrases
 
-**1. `moon_ramadan_seen`** — end of Sha'ban, moon seen
-> The new moon has been sighted in Saudi Arabia. Ramadan begins tomorrow, and
-> Taraweeh begins tonight. Ramadan Mubarak.
+**1. `moon_intro`**
+> As-salamu alaikum. Please listen carefully. We have an important announcement.
 
-**2. `moon_ramadan_not_seen`** — end of Sha'ban, moon not seen
-> The new moon was not sighted in Saudi Arabia tonight. Sha'ban completes thirty
-> days, and Ramadan begins the day after tomorrow.
+**2. `moon_ramadan_begins_on`** *(the voice carries on into the date)*
+> Saudi Arabia has announced that Ramadan begins on…
 
-**3. `moon_shawwal_seen`** — end of Ramadan, moon seen
-> The moon of Shawwal has been sighted in Saudi Arabia. Eid al-Fitr is tomorrow.
+**3. `moon_ramadan_close`**
+> May Allah allow us to reach Ramadan, and accept our fasting and prayers.
+
+**4. `moon_eid_fitr_is_on`** *(carries on into the date)*
+> Saudi Arabia has announced that Eid al-Fitr is on…
+
+**5. `moon_eid_fitr_close`**
 > Eid Mubarak. Taqabbal Allahu minna wa minkum.
 
-**4. `moon_shawwal_not_seen`** — end of Ramadan, moon not seen
-> The moon of Shawwal was not sighted in Saudi Arabia tonight. Ramadan completes
-> thirty days, and Eid al-Fitr is the day after tomorrow.
+**6. `moon_dhulhijjah_begins_on`** *(carries on into the date)*
+> Saudi Arabia has announced that the month of Dhul Hijjah begins on…
 
-**5. `moon_dhulhijjah_seen`** — end of Dhul Qa'dah, moon seen
-> The moon of Dhul Hijjah has been sighted in Saudi Arabia. The blessed ten days
-> begin tonight. The Day of Arafah is in nine days, and Eid al-Adha in ten.
+**7. `moon_arafah_is_on`** *(carries on into the date)*
+> The Day of Arafah is on…
 
-**6. `moon_dhulhijjah_not_seen`** — end of Dhul Qa'dah, moon not seen
-> The moon of Dhul Hijjah was not sighted in Saudi Arabia tonight. Dhul Qa'dah
-> completes thirty days, and Dhul Hijjah begins the day after tomorrow.
+**8. `moon_eid_adha_is_on`** *(carries on into the date)*
+> …and Eid al-Adha is on…
 
-## Day counts in clip 5 (said on the evening of the announcement)
+**9. `moon_dhulhijjah_close`**
+> May Allah accept the Hajj of the pilgrims, and our good deeds in these blessed days.
 
-- If the moon is seen, 1 Dhul Hijjah is tomorrow.
-- The Day of Arafah (9 Dhul Hijjah) is 9 days from the announcement evening.
-- Eid al-Adha (10 Dhul Hijjah) is 10 days from the announcement evening.
+## The three lists
 
-Example, 2025: the announcement came on 27 May; Arafah was 5 June (9 days later)
-and Eid 6 June (10 days later).
+Read each item as if it sits in the middle of "…begins on **Monday**, **the
+eighth**, **of February**." Keep the weekdays and the numbers level, as if more
+is coming. Let each month fall, because it ends the date.
+
+**10. `moon_list_weekdays`**: one recording, seven items
+> Monday … Tuesday … Wednesday … Thursday … Friday … Saturday … Sunday
+
+**11. `moon_list_ordinals`**: one recording, 31 items
+> the first … the second … the third … the fourth … the fifth … the sixth …
+> the seventh … the eighth … the ninth … the tenth … the eleventh … the twelfth …
+> the thirteenth … the fourteenth … the fifteenth … the sixteenth …
+> the seventeenth … the eighteenth … the nineteenth … the twentieth …
+> the twenty-first … the twenty-second … the twenty-third … the twenty-fourth …
+> the twenty-fifth … the twenty-sixth … the twenty-seventh … the twenty-eighth …
+> the twenty-ninth … the thirtieth … the thirty-first
+
+**12. `moon_list_months`**: one recording, 12 items
+> of January … of February … of March … of April … of May … of June … of July …
+> of August … of September … of October … of November … of December
+
+## How the pieces join (examples)
+
+- **Ramadan:** 1 + 2 + *Monday* + *the eighth* + *of February* + 3
+- **Eid al-Fitr:** 1 + 4 + *Tuesday* + *the ninth* + *of March* + 5
+- **Dhul Hijjah:** 1 + 6 + *date* + 7 + *date* + 8 + *date* + 9
+  (Arafah is the 9th and Eid al-Adha the 10th of Dhul Hijjah.)
+
+## When it plays
+
+- As soon as a confirmed Saudi announcement reaches the unit, then again just
+  before that evening's Maghrib and Isha adhans.
+- During quiet hours the date and schedule update at once, but the unit stays
+  silent. It plays after Fajr only if it's still useful: a Ramadan start that
+  has already begun is not announced.
+
+The six v1 clips (`moon_*_seen` / `moon_*_not_seen`) stay on the units until
+these pieces are recorded and v2 ships. They are retired after that.
