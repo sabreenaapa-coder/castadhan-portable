@@ -4876,7 +4876,10 @@ def refresh_moon_announcements():
         doc = r.json()
         new = _parse_moon(doc)
         _moon_etag = r.headers.get("ETag")
-        changed = [k for k in new if k not in _moon_months or new[k]["start"] != _moon_months[k]["start"]]
+        # v1.16.23: a change of result or of its basis counts too (a default the owner
+        # confirms or corrects on Telegram keeps the same start but must be announced).
+        changed = [k for k in new if k not in _moon_months or any(
+            new[k].get(f) != _moon_months[k].get(f) for f in ("start", "seen", "basis"))]
         if not changed and new.keys() == _moon_months.keys():
             return
         tmp = _MOON_FILE + ".tmp"

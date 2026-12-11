@@ -104,8 +104,10 @@ Every result, the "no announcement found" default, and a night with no result
 at all is sent to the owner on Telegram with three buttons: **That's right**,
 **Seen** and **Not seen** (typing "seen" or "not seen" works too). A correction
 rewrites `moon.json`; units pick it up within about 10 minutes, fix suhoor if
-needed, and play the corrected announcement. The watcher listens until 04:00
-UTC the next morning (extra starts at 19:47, 22:47 and 01:47 UTC). Only
+needed, and play the corrected announcement. The watcher listens until 12:00
+UTC the next day (listen-only starts at 23:47, 03:47 and 07:47 UTC; watching
+itself only ever happens 12:00–21:00 UTC). A "not found" default written on an
+earlier evening stays provisional and is replaced by a real announcement. Only
 messages from `TELEGRAM_CHAT_ID` count.
 
 Setup, once: add the `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` repository

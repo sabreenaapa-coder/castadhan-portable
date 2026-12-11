@@ -155,8 +155,17 @@ def telegram_checks() -> int:
         mw.apply_owner_answer(state, "seen")
         checks.append(("'seen' moves it back to the next day", state["months"]["1448-09"]["start"] == "2027-02-08"))
         mw.apply_owner_answer(state, "ok")
-        checks.append(("'that's right' stops the listening", state["telegram"]["done"] is True))
-        checks.append(("a confirmed result no longer listens", not mw._listen_window_open(state)))
+        checks.append(("'that's right' confirms but keeps listening (you can change your mind)",
+                       "confirmed_utc" in state["months"]["1448-09"] and state["telegram"]["done"] is False))
+        state["months"]["1448-09"] = {"start": "2027-02-09", "seen": False, "watch_evening": "2027-02-07",
+                                      "basis": "default: no announcement found, 30 days completed", "sources": []}
+        mw.apply_owner_answer(state, "ok")
+        checks.append(("'that's right' never turns a guess into a result",
+                       state["months"]["1448-09"]["basis"].startswith("default")))
+        cbm = {"update_id": 3, "callback_query": {"id": "c", "data": "mw|1448-09|seen",
+                                                  "message": {"date": 100, "message_id": 7, "chat": {"id": 555}}}}
+        checks.append(("a button on an older message is ignored", mw._parse_answer(cbm, "1448-09", 8)[0] is None))
+        checks.append(("a button on the latest message counts", mw._parse_answer(cbm, "1448-09", 7)[0] == "seen"))
         for name, ok in checks:
             print(("PASS" if ok else "FAIL") + "  telegram: " + name)
             fails += not ok
