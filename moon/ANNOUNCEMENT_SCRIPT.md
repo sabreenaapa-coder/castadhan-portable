@@ -210,3 +210,20 @@ still on v1.16.22–23; v1.16.24 uses only these pieces.
 ## H. Re-recorded in v1.16.26
 
 "Eid al-Fitr" was heard as "fithar", so the six lines that say it were re-recorded saying **Eid ul-Fitr** (pieces 6, 11, 14, 17, 24, 27; the lines are in `ANNOUNCEMENT_LINES_v4_fitr.txt`). "Eid Mubarak" in piece 3 was re-recorded too; "Taqabbal Allahu minna wa minkum" is the original take. Units already holding the old recordings fetch the new ones (checked by MD5 in `_MOON_PIECE_MD5`). The pause before each weekday is now 0.3 s.
+
+## I. Not sighted in Saudi Arabia (v1.16.27)
+
+When Saudi Arabia announces that the crescent was **not** sighted (`seen: false` on a real result), Saudi-setting units say why the date is the later one:
+
+**33. `moon_notseen_ramadan_begins`**
+> The new moon was not sighted in Saudi Arabia, therefore Ramadan will begin…
+
+**34. `moon_notseen_eid_fitr_is`**
+> The new moon was not sighted in Saudi Arabia, therefore Eid ul-Fitr will be…
+
+**35. `moon_notseen_dhulhijjah_begins`**
+> The new moon was not sighted in Saudi Arabia, therefore the month of Dhul Hijjah will begin…
+
+Each joins onto 29/30/31 ("the day after tomorrow, on" / "tomorrow, on" / "today, on") and the date, and is said twice. If none of those fits, the plain Saudi wording is used. Households on local moon sighting hear nothing until their own result: a local month can start a day after Saudi's, so Saudi's "not sighted" date may not be theirs. An assumed "not seen" (no result by the deadline) stays silent, as before.
+
+Also from v1.16.27: on the Saudi setting, the UK local-sighting line only follows Saudi news. Once the Saudi date has passed, a later local date is not announced again (it was in every earlier announcement), so nothing plays just after midnight.

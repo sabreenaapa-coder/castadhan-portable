@@ -6771,7 +6771,9 @@ MOON_PIECES = (["intro", "ramadan_close", "eid_fitr_close", "dhulhijjah_close", 
                + [f"mon_{i:02d}" for i in range(1, 13)]
                # v1.16.25: "…begins tomorrow, on <date>. I repeat, …"
                + [f"{w}_{m}" for w in ("saudi", "announced") for m in ("ramadan_begins", "eid_fitr_is", "dhulhijjah_begins")]
-               + ["today_on", "tomorrow_on", "day_after_tomorrow_on", "i_repeat"])
+               + ["today_on", "tomorrow_on", "day_after_tomorrow_on", "i_repeat"]
+               # v1.16.27: "The new moon was not sighted in Saudi Arabia, therefore Ramadan will begin…"
+               + [f"notseen_{m}" for m in ("ramadan_begins", "eid_fitr_is", "dhulhijjah_begins")])
 _MOON_PHRASE = {9: "ramadan_begins_on", 10: "eid_fitr_is_on", 12: "dhulhijjah_begins_on"}
 _MOON_STEM = {9: "ramadan_begins", 10: "eid_fitr_is", 12: "dhulhijjah_begins"}
 _MOON_WHEN = {0: "today_on", 1: "tomorrow_on", 2: "day_after_tomorrow_on"}
@@ -6848,10 +6850,12 @@ def _moon_date_parts(d: date) -> list:
 def _moon_sentence(kind: str, month: int, start: date, today: Optional[date] = None) -> list:
     """kind: saudi | announced | local_agrees | local_differs. With `today`, the main
     sentence says today / tomorrow / the day after tomorrow before the date (v1.16.25)."""
-    when = _MOON_WHEN.get((start - today).days) if today and kind in ("saudi", "announced") else None
+    when = _MOON_WHEN.get((start - today).days) if today and kind in ("saudi", "announced", "notseen") else None
+    if kind == "notseen" and not when:      # only recorded joined to today / tomorrow / the day after
+        kind = "saudi"
     head = [f"{kind}_{_MOON_STEM[month]}", 0.06, when] if when else [f"{kind}_{_MOON_PHRASE[month]}"]
     parts = head + [_MOON_DATE_GAP] + _moon_date_parts(start)
-    if month == 12 and kind in ("saudi", "announced"):
+    if month == 12 and kind in ("saudi", "announced", "notseen"):
         parts += [0.5, "arafah_is_on", _MOON_DATE_GAP] + _moon_date_parts(start + timedelta(days=8)) + \
                  [0.35, "eid_adha_is_on", _MOON_DATE_GAP] + _moon_date_parts(start + timedelta(days=9))
     return parts
@@ -6891,8 +6895,11 @@ def _moon_message(key: str, today: date) -> Optional[list]:
             body = _moon_repeat(_moon_sentence("announced", month, l["start"], today))
     elif _moon_real(s):
         if _moon_news(s, today):
-            body = _moon_repeat(_moon_sentence("saudi", month, s["start"], today))
-        if _unit_is_uk() and _moon_news(l, today):
+            kind = "notseen" if s.get("seen") is False else "saudi"     # v1.16.27: say why it is the later day
+            body = _moon_repeat(_moon_sentence(kind, month, s["start"], today))
+        # v1.16.27: the local line only follows Saudi news. Once the Saudi date has passed, a later local
+        # date is not new news (it was in every earlier announcement), so nothing plays after midnight.
+        if body and _unit_is_uk() and _moon_news(l, today):
             if body:
                 body.append(0.7)
             if l["start"] == s["start"]:
@@ -7316,6 +7323,10 @@ def _moon_text(parts: list) -> str:
              "switch_to_local": "You can change this in the control panel.", "i_repeat": "I repeat,",
              "today_on": "today, on", "tomorrow_on": "tomorrow, on", "day_after_tomorrow_on": "the day after tomorrow, on",
              "arafah_is_on": "The Day of Arafah is on", "eid_adha_is_on": "and Eid al-Adha is on"}
+    notseen = {"notseen_ramadan_begins": "The new moon was not sighted in Saudi Arabia, therefore Ramadan will begin",
+               "notseen_eid_fitr_is": "The new moon was not sighted in Saudi Arabia, therefore Eid al-Fitr will be",
+               "notseen_dhulhijjah_begins": "The new moon was not sighted in Saudi Arabia, therefore the month of Dhul Hijjah will begin"}
+    words.update(notseen)
     lead = {"saudi": "Saudi Arabia has announced that", "announced": "It has been announced that",
             "local_agrees": "Local moon sighting in the UK agrees:", "local_differs": "Local moon sighting in the UK has found that"}
     tail = {"ramadan_begins_on": "Ramadan begins on", "eid_fitr_is_on": "Eid al-Fitr is on",
@@ -7339,7 +7350,7 @@ def _moon_text(parts: list) -> str:
                         t = tail[p[len(k) + 1:]]
                         out.append(f"{v} {t[0].upper() + t[1:] if k == 'local_agrees' else t}")
         i += 1
-    return " ".join(x for x in out if x).replace(". and", ", and").replace("I repeat, It ", "I repeat, it ")
+    return " ".join(x for x in out if x).replace(". and", ", and").replace("I repeat, It ", "I repeat, it ").replace("I repeat, The ", "I repeat, the ")
 
 
 def _moon_resync_suhoor():

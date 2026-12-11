@@ -166,8 +166,8 @@ class World:
             self.add_job(self.sound("maghrib_warning"), Trig(at(times["Isha"]) - timedelta(minutes=10)), id="maghrib_warning")
 
 
-def entry(month, start, basis="trusted account"):
-    return {"month": month, "year": 1448, "start": start, "seen": False, "watch_evening": "", "basis": basis}
+def entry(month, start, basis="trusted account", seen=True):
+    return {"month": month, "year": 1448, "start": start, "seen": seen, "watch_evening": "", "basis": basis}
 
 
 def run(sc):
@@ -188,6 +188,9 @@ def run(sc):
             w.ns["_moon_schedule_plan"]()
         elif kind == "mode":
             w.mode = ev[1]
+            for key in sorted(set(w.ns["_moon_months"]) | set(w.ns["_moon_local"])):
+                w.ns["_moon_announce_check"](key, w.now.date())
+        elif kind == "poll":               # the 10-minute moon.json check, with nothing new in it
             for key in sorted(set(w.ns["_moon_months"]) | set(w.ns["_moon_local"])):
                 w.ns["_moon_announce_check"](key, w.now.date())
         elif kind == "test_adhan":
@@ -233,6 +236,8 @@ def scenarios():
     rpt = lambda t: f"{t} I repeat, {t[0].lower() + t[1:] if t.startswith("It ") else t}"
     SAUDI_MON = "Saudi Arabia has announced that Ramadan begins the day after tomorrow, on Monday 8 February."
     SAUDI_TEXT = rpt(SAUDI_MON)
+    NOTSEEN_TEXT = rpt("The new moon was not sighted in Saudi Arabia, therefore Ramadan will begin the day after tomorrow, "
+                       "on Monday 8 February.").replace("I repeat, The", "I repeat, the")
 
     S.append(dict(base, name="01 Saudi result at the usual time (15:20)", events=[(T(sat, "15:20"), saudi_mon)],
                   expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:20"], text=SAUDI_TEXT))
@@ -279,8 +284,8 @@ def scenarios():
                   text=rpt("It has been announced that Ramadan begins on Tuesday 9 February.")))
     S.append(dict(base, name="16 Correction at 19:05 (owner taps Not seen) → new message, repeats restart",
                   events=[(T(sat, "15:20"), ("saudi", R, entry(9, sun))),
-                          (T(sat, "19:05"), ("saudi", R, entry(9, mon, "corrected by the owner on Telegram")))],
-                  expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:05", "20:05", "21:05"], text=SAUDI_TEXT))
+                          (T(sat, "19:05"), ("saudi", R, entry(9, mon, "corrected by the owner on Telegram", seen=False)))],
+                  expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:05", "20:05", "21:05"], text=NOTSEEN_TEXT))
     S.append(dict(base, name="17 'No announcement found' default → silent", events=[
         (T(sat, "20:40"), ("saudi", R, entry(9, mon, "default: no announcement found, 30 days completed")))], expect=[]))
     S.append(dict(base, name="18 Owner taps 'That's right' (same result again) → no replay",
@@ -301,6 +306,19 @@ def scenarios():
                           (T(mon, "00:01"), ("day", mon, WINTER))],
                   expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:20"] + SUN_ALL,
                   text=rpt("Saudi Arabia has announced that Ramadan begins tomorrow, on Monday 8 February.")))
+    S.append(dict(base, name="20e Saudi says NOT sighted at 20:30 → 'not sighted, therefore … the day after tomorrow'",
+                  events=[(T(sat, "20:30"), ("saudi", R, entry(9, mon, seen=False)))],
+                  expect=["20:30", "21:30"], text=NOTSEEN_TEXT))
+    S.append(dict(base, name="20f Local-sighting household, Saudi NOT sighted, no local result → silent",
+                  events=[(T(sat, "12:01"), ("mode", "local")), (T(sat, "20:30"), ("saudi", R, entry(9, mon, seen=False)))],
+                  expect=[]))
+    S.append(dict(base, name="20g UK, Saudi Mon, local Tue: nothing new after midnight going into Tuesday",
+                  until=T(tue, "12:00"),
+                  events=[(T(sat, "15:20"), saudi_mon), (T(sat, "21:10"), ("local", R, entry(9, tue, "UK naked-eye (New Crescent Society)"))),
+                          (T(sun, "00:01"), ("day", sun, WINTER)), (T(mon, "00:01"), ("day", mon, WINTER)),
+                          (T(mon, "00:05"), ("poll",)), (T(tue, "00:01"), ("day", tue, WINTER)), (T(tue, "00:05"), ("poll",)),
+                          (T(tue, "09:00"), ("poll",))],
+                  expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:10"] + SUN_ALL))
     S.append(dict(base, name="20c Silent nights on, news at 23:15 → plays when quiet hours end (07:00), then Sunday",
                   silent_nights=True, until=T(mon, "00:00"),
                   events=[(T(sat, "23:15"), saudi_mon), (T(sun, "00:01"), ("day", sun, WINTER))],

@@ -106,3 +106,11 @@ Left as they are (low risk, noted):
 
 - Real speakers. The proof is an unattended evening (Lessons 43/46).
 - A repeat (not the on-arrival play) that no speaker accepts is not retried; the next hourly play covers it.
+
+## Added in v1.16.27
+
+| # | Scenario | Outcome | Result |
+|---|---|---|---|
+| 20e | Saudi says NOT sighted at 20:30 | "The new moon was not sighted in Saudi Arabia, therefore Ramadan will begin the day after tomorrow, on Monday 8 February. I repeat, …" at 20:30 and 21:30 | ✅ |
+| 20f | Local-sighting household, Saudi NOT sighted, no local result | Silent | ✅ |
+| 20g | UK unit (Saudi setting), Saudi Monday, local Tuesday | Saturday's plays and all of Sunday; nothing after midnight going into Tuesday (before this fix: an announcement at 00:05) | ✅ |
