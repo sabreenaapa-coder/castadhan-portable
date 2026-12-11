@@ -9,7 +9,7 @@ decision it is following:
 > February. May Allah allow us to reach Ramadan, and accept our fasting and prayers.
 
 Because the date changes every year, the unit builds each announcement from
-short pieces. That's 12 recordings in total: 9 phrases and 3 lists. They are
+short pieces. That's 15 recordings in total: 12 phrases and 3 lists. They are
 recorded once and work every year.
 
 Only a confirmed Saudi announcement is spoken. Calculated dates and the
@@ -19,7 +19,7 @@ Umm al-Qura fallback are never spoken; the dashboard shows them as
 ## How to record
 
 - Use a quiet room and a phone voice-memo app, held about a hand's width away.
-- Use the same reader, room and distance for all 12, so the pieces sound like one voice.
+- Use the same reader, room and distance for all 15, so the pieces sound like one voice.
 - Speak slowly and calmly, as for an announcement in the masjid.
 - Leave about a second of silence at the start and end of each recording.
 - For the three **lists**, leave a clear one-second pause between items. I'll
@@ -55,6 +55,20 @@ Umm al-Qura fallback are never spoken; the dashboard shows them as
 
 **9. `moon_dhulhijjah_close`**
 > May Allah accept the Hajj of the pilgrims, and our good deeds in these blessed days.
+
+## Three phrases for households that follow a local moon sighting
+
+These units don't follow Saudi Arabia, so they say only that it has been announced.
+They use the same opening, closings and date lists as the Saudi phrases.
+
+**13. `moon_announced_ramadan_begins_on`** *(carries on into the date)*
+> It has been announced that Ramadan begins on…
+
+**14. `moon_announced_eid_fitr_is_on`** *(carries on into the date)*
+> It has been announced that Eid al-Fitr is on…
+
+**15. `moon_announced_dhulhijjah_begins_on`** *(carries on into the date)*
+> It has been announced that the month of Dhul Hijjah begins on…
 
 ## The three lists
 
