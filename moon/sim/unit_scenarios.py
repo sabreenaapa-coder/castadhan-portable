@@ -30,9 +30,9 @@ FUNCS = ("_moon_piece", "_moon_clip_ready", "_moon_real", "_moon_news", "_moon_d
          "_moon_message", "_moon_pending_read", "_moon_pending_write", "_job_when", "_moon_len", "_moon_windows",
          "_moon_adhan_times", "_moon_plan", "_moon_receipt_wait", "_moon_announce_check", "_moon_pending_today",
          "_moon_schedule_plan", "_moon_retry", "play_moon_slot", "_play_moon_slot", "_moon_text",
-         "_moon_clear", "_moon_quiet_silenced", "_moon_adhans_today")
+         "_moon_clear", "_moon_quiet_silenced", "_moon_adhans_today", "_moon_repeat", "_moon_sig")
 CONSTS = ("MOON_PIECES_DIR", "MOON_BUILT", "_MOON_WEEKDAYS", "_MOON_PHRASE", "_MOON_CLOSE", "_moon_last_adhan_at",
-          "_MOON_CUTOFF", "_MOON_SPACING", "_MOON_DAY_FROM", "_MOON_OTHER_AUDIO", "_MOON_BEFORE_PAD")
+          "_MOON_CUTOFF", "_MOON_SPACING", "_MOON_DAY_FROM", "_MOON_OTHER_AUDIO", "_MOON_BEFORE_PAD", "_MOON_STEM", "_MOON_WHEN")
 LEN = {"adhan": 213, "fajr_adhan": 206, "dua": 21, "takbeeraat": 203, "twilight": 21, "friday_prayer": 1793,
        "asr_warning": 10, "maghrib_warning": 8, "evening": 1581}
 CHAIN = ("adhan", "dua", "takbeeraat", "twilight")
@@ -230,7 +230,9 @@ def scenarios():
     R = "1448-09"
     saudi_mon = ("saudi", R, entry(9, mon))
     base = dict(clock=T(sat, "12:00"), until=T(sun, "12:00"), days=[win(sat)])
-    SAUDI_TEXT = "Saudi Arabia has announced that Ramadan begins on Monday 8 February."
+    rpt = lambda t: f"{t} I repeat, {t[0].lower() + t[1:] if t.startswith("It ") else t}"
+    SAUDI_MON = "Saudi Arabia has announced that Ramadan begins the day after tomorrow, on Monday 8 February."
+    SAUDI_TEXT = rpt(SAUDI_MON)
 
     S.append(dict(base, name="01 Saudi result at the usual time (15:20)", events=[(T(sat, "15:20"), saudi_mon)],
                   expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:20"], text=SAUDI_TEXT))
@@ -253,7 +255,8 @@ def scenarios():
                           "16:10", "16:56", "18:10", "18:33", "19:10", "20:10", "21:10"]))
     S.append(dict(base, name="10 Arrives 00:30 on the first day itself: once only",
                   clock=T(mon, "00:00"), until=T(mon, "23:59"), days=[win(mon)],
-                  events=[(T(mon, "00:30"), saudi_mon)], expect=["00:30"]))
+                  events=[(T(mon, "00:30"), saudi_mon)], expect=["00:30"],
+                  text=rpt("Saudi Arabia has announced that Ramadan begins today, on Monday 8 February.")))
     uk_tue = ("local", R, entry(9, tue, "UK naked-eye (New Crescent Society)"))
     S.append(dict(base, name="11 UK unit (Saudi setting): UK local result differs at 21:10 → full message again, once",
                   events=[(T(sat, "15:20"), saudi_mon), (T(sat, "21:10"), uk_tue)],
@@ -269,11 +272,11 @@ def scenarios():
                   expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:20"], text=SAUDI_TEXT))
     S.append(dict(base, name="14 UK unit on local moon sighting: silent at the Saudi result; plays the local one",
                   mode="local", events=[(T(sat, "15:20"), saudi_mon), (T(sat, "21:10"), uk_tue)],
-                  expect=["21:10"], text="It has been announced that Ramadan begins on Tuesday 9 February."))
+                  expect=["21:10"], text=rpt("It has been announced that Ramadan begins on Tuesday 9 February.")))
     S.append(dict(base, name="15 Switches to local moon sighting at 21:15 after hearing 'differs' → says it in local wording",
                   events=[(T(sat, "15:20"), saudi_mon), (T(sat, "21:10"), uk_tue), (T(sat, "21:15"), ("mode", "local"))],
                   expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:10", "21:15"],
-                  text="It has been announced that Ramadan begins on Tuesday 9 February."))
+                  text=rpt("It has been announced that Ramadan begins on Tuesday 9 February.")))
     S.append(dict(base, name="16 Correction at 19:05 (owner taps Not seen) → new message, repeats restart",
                   events=[(T(sat, "15:20"), ("saudi", R, entry(9, sun))),
                           (T(sat, "19:05"), ("saudi", R, entry(9, mon, "corrected by the owner on Telegram")))],
@@ -296,7 +299,8 @@ def scenarios():
                   until=T(mon, "12:00"),
                   events=[(T(sat, "15:20"), saudi_mon), (T(sun, "00:01"), ("day", sun, WINTER)),
                           (T(mon, "00:01"), ("day", mon, WINTER))],
-                  expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:20"] + SUN_ALL))
+                  expect=["15:20", "16:20", "16:56", "17:20", "18:33", "19:20", "20:20", "21:20"] + SUN_ALL,
+                  text=rpt("Saudi Arabia has announced that Ramadan begins tomorrow, on Monday 8 February.")))
     S.append(dict(base, name="20c Silent nights on, news at 23:15 → plays when quiet hours end (07:00), then Sunday",
                   silent_nights=True, until=T(mon, "00:00"),
                   events=[(T(sat, "23:15"), saudi_mon), (T(sun, "00:01"), ("day", sun, WINTER))],
@@ -322,7 +326,7 @@ def scenarios():
                   clock=T(mar8, "12:00"), until=T(mar8, "23:59"), days=[(mar8, EID, {})], eid_takbeeraat=True,
                   events=[(T(mar8, "18:02"), ("saudi", "1448-10", entry(10, date(2027, 3, 9))))],
                   expect=["18:07", "19:07", "19:33", "20:07", "21:07"],
-                  text="Saudi Arabia has announced that Eid al-Fitr is on Tuesday 9 March."))
+                  text=rpt("Saudi Arabia has announced that Eid al-Fitr is tomorrow, on Tuesday 9 March.")))
     S.append(dict(name="26 Eid eve: arrives 15:10 → hourly and before both adhans, never over takbeeraat",
                   clock=T(mar8, "12:00"), until=T(mar8, "23:59"), days=[(mar8, EID, {})], eid_takbeeraat=True,
                   events=[(T(mar8, "15:10"), ("saudi", "1448-10", entry(10, date(2027, 3, 9))))],
@@ -334,8 +338,8 @@ def scenarios():
     S.append(dict(name="27 Isha after 22:00 → repeats run on to just before the Isha adhan",
                   clock=T(thu, "12:00"), until=T(thu, "23:59"), days=[(thu, MAY, {})],
                   events=[(T(thu, "17:40"), dh(fri))], expect=["17:40", "18:40", "19:40", "20:33", "21:40", "22:43"],
-                  text="Saudi Arabia has announced that the month of Dhul Hijjah begins on Friday 7 May. "
-                       "The Day of Arafah is on Saturday 15 May, and Eid al-Adha is on Sunday 16 May."))
+                  text=rpt("Saudi Arabia has announced that the month of Dhul Hijjah begins tomorrow, on Friday 7 May. "
+                           "The Day of Arafah is on Saturday 15 May, and Eid al-Adha is on Sunday 16 May.")))
     S.append(dict(name="28 Friday: 30 min of Friday content ends at Maghrib → the pre-Maghrib play goes before it",
                   clock=T(fri, "12:00"), until=T(fri, "23:59"), days=[(fri, MAY, {"friday": True})],
                   events=[(T(fri, "15:20"), dh(date(2027, 5, 8)))],

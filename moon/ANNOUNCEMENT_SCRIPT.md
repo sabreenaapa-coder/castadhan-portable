@@ -1,12 +1,14 @@
 # Moon announcement — recording script (v2, Dec 2026)
 
 **What changed from v1.** The unit no longer says "the moon has been sighted"
-in its own voice, and it says the date instead of "tomorrow". It reports whose
-decision it is following:
+in its own voice. It reports whose decision it is following, says the date, and
+(v3, 11 Dec 2026) says "tomorrow" too and repeats the main sentence:
 
 > As-salamu alaikum. Please listen carefully. We have an important announcement.
-> Saudi Arabia has announced that Ramadan begins on Monday, the eighth of
-> February. May Allah allow us to reach Ramadan, and accept our fasting and prayers.
+> Saudi Arabia has announced that Ramadan begins tomorrow, on Monday, the eighth of
+> February. I repeat, Saudi Arabia has announced that Ramadan begins tomorrow, on
+> Monday, the eighth of February. May Allah allow us to reach Ramadan, and accept
+> our fasting and prayers.
 
 Because the date changes every year, the unit builds each announcement from
 short pieces. That's **22 recordings**: 19 phrases and 3 lists. They are
@@ -120,9 +122,58 @@ is coming. Let each month fall, because it ends the date.
 > of January … of February … of March … of April … of May … of June … of July …
 > of August … of September … of October … of November … of December
 
+## G. Tomorrow, and the repeat (v3 — owner request, 11 Dec 2026)
+
+The first message (or the only one) is said twice, in case it is missed the first
+time, and it says *tomorrow* as well as the date. The openings in B and D end in
+"on", so these six are the same openings without it. The unit picks *today*,
+*tomorrow* or *the day after tomorrow* on each play from that day's date, so a
+Saturday announcement for Monday says "the day after tomorrow" on Saturday and
+"tomorrow" on Sunday. Further ahead than that, it uses the B/D openings as now.
+The text to give the voice generator is in `moon/ANNOUNCEMENT_LINES_v3.txt`
+(same order as below; same voice and settings as the first 69).
+
+**23. `moon_saudi_ramadan_begins`** *(carries on)*
+> Saudi Arabia has announced that Ramadan begins…
+
+**24. `moon_saudi_eid_fitr_is`** *(carries on)*
+> Saudi Arabia has announced that Eid al-Fitr is…
+
+**25. `moon_saudi_dhulhijjah_begins`** *(carries on)*
+> Saudi Arabia has announced that the month of Dhul Hijjah begins…
+
+**26. `moon_announced_ramadan_begins`** *(carries on)*
+> It has been announced that Ramadan begins…
+
+**27. `moon_announced_eid_fitr_is`** *(carries on)*
+> It has been announced that Eid al-Fitr is…
+
+**28. `moon_announced_dhulhijjah_begins`** *(carries on)*
+> It has been announced that the month of Dhul Hijjah begins…
+
+**29. `moon_tomorrow_on`** *(carries on into the date)*
+> …tomorrow, on…
+
+**30. `moon_day_after_tomorrow_on`** *(carries on into the date)*
+> …the day after tomorrow, on…
+
+**31. `moon_today_on`** *(carries on into the date)*
+> …today, on…
+
+**32. `moon_i_repeat`**
+> I repeat,
+
+The comparison sentences (E) stay as they are and are not repeated.
+
 ## How the pieces join (examples)
 
-- **Saudi, Ramadan:** 1 + 5 + *Monday* + *the eighth* + *of February* + 2
+- **Saudi, Ramadan, the day before (v3):** 1 + 23 + 29 + *Monday* + *the eighth* + *of February*
+  + 32 + 23 + 29 + *Monday* + *the eighth* + *of February* + 2
+- **Saudi, Eid al-Fitr, local differs (v3):** 1 + 24 + 29 + *date* + 32 + 24 + 29 + *date*
+  + 16 + *Wednesday* + *the tenth* + *of March* + 19 + 3
+- **Dhul Hijjah, Saudi (v3):** 1 + 25 + 29 + *date* + 8 + *date* + 9 + *date*
+  + 32 + 25 + 29 + *date* + 8 + *date* + 9 + *date* + 4 (all three dates repeated)
+- **Saudi, Ramadan (v2, before the repeat):** 1 + 5 + *Monday* + *the eighth* + *of February* + 2
 - **Local sighting, Eid al-Fitr:** 1 + 11 + *Tuesday* + *the ninth* + *of March* + 3
 - **Dhul Hijjah (Saudi):** 1 + 7 + *date* + 8 + *date* + 9 + *date* + 4
   (Arafah is the 9th and Eid al-Adha the 10th of Dhul Hijjah.)

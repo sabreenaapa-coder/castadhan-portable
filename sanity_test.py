@@ -1601,11 +1601,11 @@ def L17_tv_and_retry():
         for n in ast.parse(app).body:
             if isinstance(n, ast.Assign) and any(getattr(t, "id", "") in ("_MOON_WEEKDAYS", "MOON_PIECES") for t in n.targets):
                 exec(compile(ast.Module([n], []), "app.py", "exec"), _ns2)
-        pieces_ok = len(_ns2["MOON_PIECES"]) == 69 and all(f"moon_{p}.mp3" in _names for p in _ns2["MOON_PIECES"])
+        pieces_ok = len(_ns2["MOON_PIECES"]) == 79 and all(f"moon_{p}.mp3" in _names for p in _ns2["MOON_PIECES"])
     except Exception:
         pieces_ok = False
     t("CRITICAL", cat, "moon-announcement-pieces-in-repo", pieces_ok,
-      "all 69 recorded pieces the unit downloads are in audio/moon_v2/pieces")
+      "all 79 recorded pieces the unit downloads are in audio/moon_v2/pieces")
     try:
         import importlib.util as _ilu
         from datetime import datetime as _dt2

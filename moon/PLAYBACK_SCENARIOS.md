@@ -41,7 +41,7 @@ Winter test day: Maghrib 16:58, Isha 18:35, evening dhikr 17:28–17:54.
 | 11 | UK unit (Saudi setting), local result differs at 21:10 | Saudi message all evening, then at 21:10 the full message with "Local moon sighting in the UK has found… You can change this in the control panel." | ✅ |
 | 12 | UK local result agrees at 20:45 | Full message with "Local moon sighting in the UK agrees…" at 20:45 and 21:45 | ✅ |
 | 13 | Unit outside the UK | UK result changes nothing | ✅ |
-| 14 | UK unit set to local moon sighting | Silent at the Saudi result; "It has been announced that Ramadan begins on Tuesday 9 February." at 21:10 | ✅ |
+| 14 | UK unit set to local moon sighting | Silent at the Saudi result; "It has been announced that Ramadan begins on Tuesday 9 February. I repeat, …" at 21:10 | ✅ |
 | 15 | Family switches to local at 21:15 after hearing "differs" | Plays again at 21:15 in the local wording | ✅ |
 | 16 | Owner corrects the result at 19:05 | New message at 19:05, repeats restart from it (20:05, 21:05) | ✅ |
 | 17 | "No announcement found" default | Silent; the dashboard shows "Expected" | ✅ |

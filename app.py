@@ -4893,7 +4893,7 @@ def _moon_banner(today: date) -> Optional[str]:
     try:
         p = _moon_pending_read()
         if p and p.get("evening") == today.isoformat() and p.get("parts"):
-            return "🌙 " + _moon_text(p["parts"])
+            return "🌙 " + _moon_text(_moon_message(p["key"], today) or p["parts"])
         for i in range(0, 4):
             dd = today + timedelta(days=i)
             h = _hijri_from_gregorian_day(dd)
@@ -6768,8 +6768,13 @@ MOON_PIECES = (["intro", "ramadan_close", "eid_fitr_close", "dhulhijjah_close", 
                + [f"{w}_{m}" for w in ("saudi", "announced", "local_agrees", "local_differs")
                   for m in ("ramadan_begins_on", "eid_fitr_is_on", "dhulhijjah_begins_on")]
                + [f"day_{d}" for d in _MOON_WEEKDAYS] + [f"ord_{i:02d}" for i in range(1, 32)]
-               + [f"mon_{i:02d}" for i in range(1, 13)])
+               + [f"mon_{i:02d}" for i in range(1, 13)]
+               # v1.16.25: "…begins tomorrow, on <date>. I repeat, …"
+               + [f"{w}_{m}" for w in ("saudi", "announced") for m in ("ramadan_begins", "eid_fitr_is", "dhulhijjah_begins")]
+               + ["today_on", "tomorrow_on", "day_after_tomorrow_on", "i_repeat"])
 _MOON_PHRASE = {9: "ramadan_begins_on", 10: "eid_fitr_is_on", 12: "dhulhijjah_begins_on"}
+_MOON_STEM = {9: "ramadan_begins", 10: "eid_fitr_is", 12: "dhulhijjah_begins"}
+_MOON_WHEN = {0: "today_on", 1: "tomorrow_on", 2: "day_after_tomorrow_on"}
 _MOON_CLOSE = {9: "ramadan_close", 10: "eid_fitr_close", 12: "dhulhijjah_close"}
 _MOON_PENDING_FILE = os.path.join(os.path.dirname(_LAST_TIMES_FILE), "moon_pending.json")
 _moon_pending_lock = threading.Lock()
@@ -6810,9 +6815,12 @@ def _moon_date_parts(d: date) -> list:
     return [f"day_{_MOON_WEEKDAYS[d.weekday()]}", 0.06, f"ord_{d.day:02d}", 0.06, f"mon_{d.month:02d}"]
 
 
-def _moon_sentence(kind: str, month: int, start: date) -> list:
-    """kind: saudi | announced | local_agrees | local_differs."""
-    parts = [f"{kind}_{_MOON_PHRASE[month]}", 0.08] + _moon_date_parts(start)
+def _moon_sentence(kind: str, month: int, start: date, today: Optional[date] = None) -> list:
+    """kind: saudi | announced | local_agrees | local_differs. With `today`, the main
+    sentence says today / tomorrow / the day after tomorrow before the date (v1.16.25)."""
+    when = _MOON_WHEN.get((start - today).days) if today and kind in ("saudi", "announced") else None
+    head = [f"{kind}_{_MOON_STEM[month]}", 0.06, when] if when else [f"{kind}_{_MOON_PHRASE[month]}"]
+    parts = head + [0.08] + _moon_date_parts(start)
     if month == 12 and kind in ("saudi", "announced"):
         parts += [0.5, "arafah_is_on", 0.08] + _moon_date_parts(start + timedelta(days=8)) + \
                  [0.35, "eid_adha_is_on", 0.08] + _moon_date_parts(start + timedelta(days=9))
@@ -6825,6 +6833,22 @@ def _moon_news(e: Optional[dict], today: date) -> bool:
     return _moon_real(e) and 0 <= (e["start"] - today).days <= 3
 
 
+def _moon_repeat(sentence: list) -> list:
+    """The main message is said twice, in case it is missed the first time."""
+    return sentence + [0.6, "i_repeat", 0.25] + sentence
+
+
+def _moon_sig(parts: Optional[list]) -> str:
+    """What the message says, without the words that change by the day (today /
+    tomorrow …), so the same news on a new day is not taken for new news."""
+    out = []
+    for p in parts or []:
+        if isinstance(p, (int, float)) or p in _MOON_WHEN.values():
+            continue
+        out.append(p + "_on" if any(p.endswith(st) for st in _MOON_STEM.values()) else p)
+    return json.dumps(out)
+
+
 def _moon_message(key: str, today: date) -> Optional[list]:
     """The pieces this unit should say tonight for one month, or None (silence)."""
     s, l = _moon_months.get(key), _moon_local.get(key)
@@ -6834,10 +6858,10 @@ def _moon_message(key: str, today: date) -> Optional[list]:
     body = []
     if _moon_mode() == "local":
         if _moon_news(l, today):
-            body = _moon_sentence("announced", month, l["start"])
+            body = _moon_repeat(_moon_sentence("announced", month, l["start"], today))
     elif _moon_real(s):
         if _moon_news(s, today):
-            body = _moon_sentence("saudi", month, s["start"])
+            body = _moon_repeat(_moon_sentence("saudi", month, s["start"], today))
         if _unit_is_uk() and _moon_news(l, today):
             if body:
                 body.append(0.7)
@@ -7025,7 +7049,7 @@ def _moon_announce_check(key: str, today: date):
                     _moon_clear()
                     log.info(f"🌙 Moon announcement for {key} withdrawn — nothing to say in this unit's setting")
             return
-        sig = json.dumps(parts)
+        sig = _moon_sig(parts)
         with _moon_pending_lock:
             old = _moon_pending_read()
             if old and old.get("key") == key and old.get("sig") == sig:
@@ -7182,6 +7206,11 @@ def _play_moon_slot(slot: str):
             i = int(slot)
             if i >= len(p["plays"]) or p["plays"][i].get("played"):
                 return
+        fresh = _moon_message(p["key"], now.date())     # today / tomorrow … as of this play
+        if not fresh:
+            return
+        if fresh != p["parts"]:
+            p["parts"], p["built"] = fresh, False
         if not p.get("built") or not _moon_clip_ready(MOON_BUILT, 5000):
             if not _moon_build(p["parts"], MOON_BUILT):
                 # Pieces not downloaded yet, ffmpeg trouble or a full disk: try again
@@ -7254,16 +7283,19 @@ def _play_moon_slot(slot: str):
 def _moon_text(parts: list) -> str:
     """The announcement as text, for the dashboard banner."""
     words = {"intro": "", "ramadan_close": "", "eid_fitr_close": "", "dhulhijjah_close": "",
-             "switch_to_local": "You can change this in the control panel.",
+             "switch_to_local": "You can change this in the control panel.", "i_repeat": "I repeat,",
+             "today_on": "today, on", "tomorrow_on": "tomorrow, on", "day_after_tomorrow_on": "the day after tomorrow, on",
              "arafah_is_on": "The Day of Arafah is on", "eid_adha_is_on": "and Eid al-Adha is on"}
     lead = {"saudi": "Saudi Arabia has announced that", "announced": "It has been announced that",
             "local_agrees": "Local moon sighting in the UK agrees:", "local_differs": "Local moon sighting in the UK has found that"}
     tail = {"ramadan_begins_on": "Ramadan begins on", "eid_fitr_is_on": "Eid al-Fitr is on",
-            "dhulhijjah_begins_on": "the month of Dhul Hijjah begins on"}
+            "dhulhijjah_begins_on": "the month of Dhul Hijjah begins on",
+            "ramadan_begins": "Ramadan begins", "eid_fitr_is": "Eid al-Fitr is",
+            "dhulhijjah_begins": "the month of Dhul Hijjah begins"}
     out, i = [], 0
     while i < len(parts):
         p = parts[i]
-        if isinstance(p, str) and p.startswith("day_"):
+        if isinstance(p, str) and p[4:] in _MOON_WEEKDAYS:           # day_monday …
             d = [x for x in parts[i:i + 5] if isinstance(x, str)]
             out.append(f"{d[0][4:].title()} {int(d[1][4:])} {date(2000, int(d[2][4:]), 1):%B}.")
             i += 5
@@ -7277,7 +7309,7 @@ def _moon_text(parts: list) -> str:
                         t = tail[p[len(k) + 1:]]
                         out.append(f"{v} {t[0].upper() + t[1:] if k == 'local_agrees' else t}")
         i += 1
-    return " ".join(x for x in out if x).replace(". and", ", and")
+    return " ".join(x for x in out if x).replace(". and", ", and").replace("I repeat, It ", "I repeat, it ")
 
 
 def _moon_resync_suhoor():
@@ -8749,7 +8781,8 @@ def api_moon_sample():
         return jsonify({"ok": False, "error": "The announcement recordings are still downloading"}), 503
     start = date(2027, 2, 8)
     kind = "announced" if _moon_mode() == "local" else "saudi"
-    parts = ["intro", 0.6] + _moon_sentence(kind, 9, start) + [0.7, "ramadan_close"]
+    parts = ["intro", 0.6] + _moon_repeat(_moon_sentence(kind, 9, start, start - timedelta(days=1))) \
+        + [0.7, "ramadan_close"]
     if not _moon_build(parts, MOON_SAMPLE):
         return jsonify({"ok": False, "error": "Could not build the sample"}), 500
     return jsonify({"ok": True, "file": MOON_SAMPLE, "text": _moon_text(parts)})
